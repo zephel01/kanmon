@@ -295,7 +295,7 @@ fn fetch(t: &Target, s: &Scratch, cwd: &Path, arch: &str) -> Result<String> {
                 "const p=require('/work/package.json');for(const n of Object.keys(Object.assign({},p.dependencies,p.optionalDependencies))){try{require(require.resolve(n,{paths:['/work']}))}catch(e){}}\n",
             )?;
             Ok(format!(
-                "cd /work\n{} --offline --cache /cache --no-audit --no-fund --loglevel=error\necho $? > /out/install.rc\n{}\n",
+                "cd /work\n{} --offline --cache /cache --no-audit --no-fund --loglevel=error > /out/install.log 2>&1\necho $? > /out/install.rc\n{}\n",
                 strace("t", "npm ci"),
                 strace("r", "node /out/require.js")
             ))
@@ -358,7 +358,7 @@ fn fetch(t: &Target, s: &Scratch, cwd: &Path, arch: &str) -> Result<String> {
             )?;
             let pip_args: Vec<String> = in_args.iter().map(|x| sh_quote(x)).collect();
             Ok(format!(
-                "cd /work\npython -m venv /work/venv\n{} install --no-index --find-links /cache/wheels {}\necho $? > /out/install.rc\n{}\n",
+                "cd /work\npython -m venv /work/venv\n{} install --no-index --find-links /cache/wheels {} > /out/install.log 2>&1\necho $? > /out/install.rc\n{}\n",
                 strace("t", "/work/venv/bin/pip"),
                 pip_args.join(" "),
                 strace("r", "/work/venv/bin/python /out/import.py")
@@ -469,13 +469,17 @@ fn load_trace(out: &Path) -> Result<Trace> {
     Ok(t)
 }
 
-fn print_report(r: &Report, install_rc: Option<i32>) {
+fn print_report(r: &Report, install_rc: Option<i32>, install_log: &str) {
     println!("判定: {}  （プロセス {} 件）", r.verdict.label(), r.processes);
     if install_rc.is_some_and(|c| c != 0) {
         println!(
             "  注意：コンテナの中の導入が失敗しました（終了コード {}）。判定は動いた範囲のものです",
             install_rc.unwrap_or(-1)
         );
+        let lines: Vec<&str> = install_log.lines().filter(|l| !l.trim().is_empty()).collect();
+        for l in &lines[lines.len().saturating_sub(12)..] {
+            println!("    | {}", kanmon_core::inspect::excerpt_of(l));
+        }
     }
     for f in &r.findings {
         let chain = if f.chain.is_empty() { String::new() } else { format!("  ← {}", f.chain.join(" ← ")) };
@@ -524,6 +528,9 @@ pub fn run(args: &[String], o: &Opts) -> Result<i32> {
     let script = fetch(&t, &s, &cwd, &arch)?;
     run_container(&rt, &image, &s, &script, o)?;
     let install_rc = std::fs::read_to_string(s.p("out/install.rc")).ok().and_then(|x| x.trim().parse::<i32>().ok());
+    let install_log = std::fs::read(s.p("out/install.log"))
+        .map(|b| String::from_utf8_lossy(&b[b.len().saturating_sub(64 * 1024)..]).into_owned())
+        .unwrap_or_default();
     let trace = load_trace(&s.p("out"))?;
     let mut r = tryrun::judge(&trace);
     if install_rc.is_some_and(|c| c != 0) && r.verdict == Verdict::Ok {
@@ -532,10 +539,14 @@ pub fn run(args: &[String], o: &Opts) -> Result<i32> {
     if o.json {
         let mut v = serde_json::to_value(&r)?;
         v["install_rc"] = serde_json::json!(install_rc);
+        if install_rc.is_some_and(|c| c != 0) {
+            let lines: Vec<&str> = install_log.lines().collect();
+            v["install_log_tail"] = serde_json::json!(lines[lines.len().saturating_sub(20)..]);
+        }
         v["target"] = serde_json::json!(args.join(" "));
         println!("{v}");
     } else {
-        print_report(&r, install_rc);
+        print_report(&r, install_rc, &install_log);
     }
     if o.keep {
         eprintln!("記録を残しました：{}", s.root.display());
