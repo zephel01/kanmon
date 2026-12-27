@@ -30,7 +30,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum MalCmd {
-    /// `npm:名前@版` / `pypi:名前==版` を照合する。終了コード：0 = 当たり無し、3 = 当たりあり、1 = エラー
+    /// `npm:名前@版` / `pypi:名前==版` / `gem:名前@版` / `go:モジュール@版` / `cargo:名前@版` / `composer:vendor/name@版` を照合する。終了コード：0 = 当たり無し、3 = 当たりあり、1 = エラー
     Check {
         #[arg(required = true)]
         targets: Vec<String>,

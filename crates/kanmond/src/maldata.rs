@@ -119,12 +119,24 @@ fn fetch(cfg: &Config) -> Result<Option<usize>> {
     Ok(Some(db.len()))
 }
 
+/// mal2（全エコシステム）が取れないとき（kanmon-data がまだ配っていない等）に使う、npm・PyPI だけの一覧
+pub fn fallback_url(url: &str) -> Option<String> {
+    url.strip_suffix("/mal2.kmal.gz").map(|b| format!("{b}/mal.kmal.gz"))
+}
+
 /// 期限が来ていれば取り直す（ブロッキング。別スレッドから呼ぶ）
 pub fn refresh(cfg: &Config) -> bool {
     if !cfg.mal.enabled || cfg.mal.file.is_some() || !due(cfg) {
         return false;
     }
-    match fetch(cfg) {
+    let mut r = fetch(cfg);
+    if let (Err(e), Some(fb)) = (&r, fallback_url(&cfg.mal.url)) {
+        logln!("全エコシステムの一覧を取れません（{e:#}）。npm・PyPI だけの一覧を取ります");
+        let mut c = cfg.clone();
+        c.mal.url = fb;
+        r = fetch(&c);
+    }
+    match r {
         Ok(Some(n)) => {
             logln!("悪性パッケージの一覧を更新（{n} 件）");
             true
@@ -154,6 +166,15 @@ pub fn load(cfg: &Config) -> Option<MalDb> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn mal2_falls_back_to_mal() {
+        assert_eq!(
+            fallback_url("https://github.com/zephel01/kanmon-data/releases/download/mal-data/mal2.kmal.gz").as_deref(),
+            Some("https://github.com/zephel01/kanmon-data/releases/download/mal-data/mal.kmal.gz")
+        );
+        assert_eq!(fallback_url("https://example.com/mal.kmal.gz"), None);
+    }
 
     /// テスト用の鍵で署名する（本番の鍵は kanmon-data の CI だけが持つ）
     pub fn sign_for_test(body: &[u8]) -> (String, String) {

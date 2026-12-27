@@ -148,11 +148,12 @@ refresh_days = 7
 # 手元のファイル（KASN1、gzip 可）を使うときだけ書く。書くと取得しない
 # file = "/etc/kanmon/asn.kasn.gz"
 
-# 既知の悪性パッケージの一覧（OpenSSF Malicious Packages、npm・PyPI）。kanmon-data の Release から毎日取り、
-# minisign の署名を確かめてから置く。kanmonctl inspect・kanmonctl mal が読む（kanmond 自身は読まない）
+# 既知の悪性パッケージの一覧（OpenSSF Malicious Packages。npm・PyPI・RubyGems・Go・crates.io・Packagist）。
+# kanmon-data の Release から毎日取り、minisign の署名を確かめてから置く。kanmonctl・kanmon guard・ロックファイルの照合が読む。
+# mal2.kmal.gz が取れないときは npm・PyPI だけの mal.kmal.gz を取る
 [mal]
 enabled = true
-url = "https://github.com/zephel01/kanmon-data/releases/download/mal-data/mal.kmal.gz"
+url = "https://github.com/zephel01/kanmon-data/releases/download/mal-data/mal2.kmal.gz"
 # 取り直す間隔（時間）。端末ごとに最大 6 時間ずらす
 refresh_hours = 24
 # 置き場所（kanmonctl が読むので誰でも読める場所にする）

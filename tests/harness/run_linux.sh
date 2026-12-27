@@ -91,7 +91,7 @@ EOF
 # ケース AA 用：テストの鍵で署名した悪性の一覧（is-number 7.0.0）。kanmond の [mal] に渡す（取得はしない）
 if command -v minisign >/dev/null; then
   LM="$W/lockmal"; mkdir -p "$LM" "$W/lockwork"
-  printf 'KMAL1\t%s\t1\nnpm\tis-number\tMAL-TEST-0001\tv=7.0.0\n' "$(( $(date +%s) - 100 ))" | gzip -n > "$LM/mal.kmal.gz"
+  printf 'KMAL1\t%s\t3\nnpm\tis-number\tMAL-TEST-0001\tv=7.0.0\nrubygems\tkg-evil-gem\tMAL-TEST-0101\tv=1.0.0\ngo\tgithub.com/KgEvil/mod\tMAL-TEST-0102\tv=v1.2.3\n' "$(( $(date +%s) - 100 ))" | gzip -n > "$LM/mal.kmal.gz"
   minisign -G -W -f -p "$LM/test.pub" -s "$LM/test.key" >/dev/null
   minisign -S -s "$LM/test.key" -m "$LM/mal.kmal.gz" -x "$LM/mal.kmal.gz.minisig" >/dev/null
   LPK=$(tail -n 1 "$LM/test.pub")
@@ -432,10 +432,10 @@ else
   echo "  （hf-model-audit が無いので Z は飛ばす）"
 fi
 
-echo "[AA] ロックファイルの照合：悪性の版（L1）・git の取得元（L2）・guard の URL が残った uv.lock（L3）。node_modules の下は見ない。一覧の更新で、変えていないロックファイルの当たりが増えると知らせ直す"
+echo "[AA] ロックファイルの照合：悪性の版（L1。npm・RubyGems・Go）・git の取得元（L2）・guard の URL が残った uv.lock（L3）。node_modules の下は見ない。一覧の更新で、変えていないロックファイルの当たりが増えると知らせ直す"
 if [ -n "${LPK:-}" ]; then
   LW="$W/lockwork"
-  mkdir -p "$LW/a" "$LW/b" "$LW/c" "$LW/d" "$LW/a/node_modules/x"
+  mkdir -p "$LW/a" "$LW/b" "$LW/c" "$LW/d" "$LW/e" "$LW/f" "$LW/a/node_modules/x"
   cat > "$LW/a/package-lock.json" <<'J'
 {"lockfileVersion":3,"packages":{"":{"name":"a"},"node_modules/is-number":{"version":"7.0.0","resolved":"https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz"}}}
 J
@@ -445,12 +445,15 @@ J
   cat > "$LW/d/package-lock.json" <<'J'
 {"lockfileVersion":3,"packages":{"node_modules/left-pad":{"version":"1.3.0","resolved":"https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"}}}
 J
+  # RubyGems（Gemfile.lock）と Go（go.sum）。Go のモジュールパスは大文字小文字を区別する
+  printf 'GEM\n  remote: https://rubygems.org/\n  specs:\n    kg-evil-gem (1.0.0)\n    rake (13.2.1)\n\nPLATFORMS\n  ruby\n\nDEPENDENCIES\n  kg-evil-gem\n' > "$LW/e/Gemfile.lock"
+  printf 'github.com/KgEvil/mod v1.2.3 h1:AAAA=\ngithub.com/KgEvil/mod v1.2.3/go.mod h1:BBBB=\ngithub.com/kgevil/mod v1.2.3 h1:CCCC=\n' > "$LW/f/go.sum"
   for _ in $(seq 1 30); do
-    [ "$(grep -c '"kind":"lockfile"' "$W/events.jsonl" 2>/dev/null)" -ge 4 ] && break
+    [ "$(grep -c '"kind":"lockfile"' "$W/events.jsonl" 2>/dev/null)" -ge 6 ] && break
     sleep 1
   done
   # 一覧を更新（left-pad 1.3.0 を足す）。本体と署名を一時ファイルに作ってから置き換える
-  printf 'KMAL1\t%s\t2\nnpm\tis-number\tMAL-TEST-0001\tv=7.0.0\nnpm\tleft-pad\tMAL-TEST-0009\tv=1.3.0\n' "$(date +%s)" | gzip -n > "$LM/new.gz"
+  printf 'KMAL1\t%s\t4\nnpm\tis-number\tMAL-TEST-0001\tv=7.0.0\nnpm\tleft-pad\tMAL-TEST-0009\tv=1.3.0\nrubygems\tkg-evil-gem\tMAL-TEST-0101\tv=1.0.0\ngo\tgithub.com/KgEvil/mod\tMAL-TEST-0102\tv=v1.2.3\n' "$(date +%s)" | gzip -n > "$LM/new.gz"
   minisign -S -s "$LM/test.key" -m "$LM/new.gz" -x "$LM/new.gz.minisig" >/dev/null
   mv "$LM/new.gz.minisig" "$LM/mal.kmal.gz.minisig"; mv "$LM/new.gz" "$LM/mal.kmal.gz"
   for _ in $(seq 1 45); do
@@ -701,9 +704,17 @@ if os.path.exists(wd("aa-ran.txt")):
           bool(d1) and "L1" not in sig(d1[0]) and bool(d2) and "L1" in sig(d2[0])
           and d2[0]["kanmon"]["lock"]["hits"][0]["id"] == "MAL-TEST-0009")
     check("AA: 当たりが変わらないロックファイルは、一覧の更新で知らせ直さない", len(a1) == 1)
+    e1 = lk("/e/Gemfile.lock")
+    check("AA: 悪性の gem を固定した Gemfile.lock は L1（rubygems.org は取得元として問題にしない）",
+          bool(e1) and "L1" in sig(e1[0]) and "L2" not in sig(e1[0])
+          and e1[0]["kanmon"]["lock"]["hits"][0]["id"] == "MAL-TEST-0101")
+    f1 = lk("/f/go.sum")
+    check("AA: go.sum は大文字小文字を区別して照合し L1（当たりは 1 件）",
+          bool(f1) and "L1" in sig(f1[0]) and len(f1[0]["kanmon"]["lock"]["hits"]) == 1
+          and f1[0]["kanmon"]["lock"]["hits"][0]["id"] == "MAL-TEST-0102")
     rows = [json.loads(l) for l in open(wd("aa-check.jsonl")) if l.strip()]
     check("AA: kanmonctl lock check がフォルダをたどり、悪性ありで終了コード 3",
-          open(wd("aa-check-exit.txt")).read().strip() == "3" and len(rows) == 4
+          open(wd("aa-check-exit.txt")).read().strip() == "3" and len(rows) == 6
           and any(r.get("hits") for r in rows if r["path"].endswith("/a/package-lock.json")))
 
 if os.path.exists(wd("ab-ran.txt")):

@@ -3,8 +3,10 @@
 
 使い方:
   python3 build_mal.py --osv <malicious-packages の osv ディレクトリ> --out mal.kmal.gz
+  python3 build_mal.py --osv <…> --out mal2.kmal.gz --ecosystems all   # v0.5.14：RubyGems・Go・crates.io・Packagist も
 
-- 読むのは osv/malicious/npm と osv/malicious/pypi だけ。osv/withdrawn（取り下げ）は読まない。
+- 既定で読むのは npm と PyPI だけ（v0.5.13 以前の kanmon は、知らないエコシステムの行があると一覧全体を拒むため、
+  mal.kmal.gz は npm・PyPI だけのまま配る）。`--ecosystems all` は mal2.kmal.gz 用。osv/withdrawn（取り下げ）は読まない。
   JSON に withdrawn があるものも除く
 - 範囲で「最初から・上限なし」のものは全版（*）。それ以外は列挙した版と範囲をそのまま持つ
 - 名前は正規化する（npm は小文字、PyPI は PEP 503）。形の崩れた名前・版（制御文字・長すぎる）は捨てる
@@ -17,10 +19,18 @@ from datetime import datetime
 MAX_FIELD = 512
 
 
+# OSV の ecosystem → KMAL1 の eco（kanmon-core の mal::Eco と同じ）
+ECOS = {"npm": "npm", "pypi": "pypi", "rubygems": "rubygems", "go": "go", "crates.io": "crates", "packagist": "packagist"}
+
+
 def norm(eco, name):
+    if eco == "go":
+        return name.strip()
     n = name.strip().lower()
     if eco == "pypi":
         n = re.sub(r"[-_.]+", "-", n).strip("-")
+    elif eco == "crates":
+        n = n.replace("_", "-")
     return n
 
 
@@ -73,10 +83,19 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--osv", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--ecosystems", default="npm,pypi", help="npm,pypi（既定）か all")
     a = ap.parse_args()
+    want = set(ECOS.values()) if a.ecosystems == "all" else set(x.strip() for x in a.ecosystems.split(","))
+    unknown = want - set(ECOS.values())
+    if unknown:
+        sys.exit(f"知らないエコシステム: {sorted(unknown)}")
+    # osv/malicious の下のフォルダは、名前ではなく報告の中の ecosystem で振り分ける
+    root_all = os.path.join(a.osv, "malicious")
+    dirs = sorted(d for d in os.listdir(root_all) if os.path.isdir(os.path.join(root_all, d))) if os.path.isdir(root_all) else []
+    print("folders " + " ".join(dirs), file=sys.stderr)
     lines, newest, skipped, seen = set(), 0, 0, 0
-    for eco_dir, eco in (("npm", "npm"), ("pypi", "pypi")):
-        root = os.path.join(a.osv, "malicious", eco_dir)
+    for eco_dir in dirs:
+        root = os.path.join(root_all, eco_dir)
         for dp, _, fs in os.walk(root):
             for f in fs:
                 if not f.endswith(".json"):
@@ -96,7 +115,8 @@ def main():
                 newest = max(newest, ts(d.get("modified", "")))
                 for aff in d.get("affected") or []:
                     pk = aff.get("package") or {}
-                    if (pk.get("ecosystem") or "").lower() != eco:
+                    eco = ECOS.get((pk.get("ecosystem") or "").lower())
+                    if eco is None or eco not in want:
                         continue
                     name = pk.get("name", "")
                     sp = spec_of(aff)
@@ -115,7 +135,8 @@ def main():
     by = {}
     for l in lines:
         by[l.split("\t", 1)[0]] = by.get(l.split("\t", 1)[0], 0) + 1
-    print(f"reports {seen} lines {len(lines)} npm {by.get('npm', 0)} pypi {by.get('pypi', 0)} skipped {skipped} newest {newest} bytes {len(data)} sha256 {sha}")
+    per = " ".join(f"{e} {by.get(e, 0)}" for e in ECOS.values())
+    print(f"reports {seen} lines {len(lines)} {per} skipped {skipped} newest {newest} bytes {len(data)} sha256 {sha}")
 
 
 if __name__ == "__main__":

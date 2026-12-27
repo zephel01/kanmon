@@ -3,18 +3,22 @@
 kanmon が照合に使う「既知の悪性パッケージの一覧」の作り方・配り方・確かめ方です（v0.5.9）。
 
 ## 流れ
-1. kanmon-data の CI（`.github/workflows/mal-data.yml`、控えは `tools/mal-data/mal-data.yml`）が毎日、[OpenSSF Malicious Packages](https://github.com/ossf/malicious-packages)（OSV 形式、Apache-2.0）の npm・PyPI を取る
+1. kanmon-data の CI（`.github/workflows/mal-data.yml`、控えは `tools/mal-data/mal-data.yml`）が毎日、[OpenSSF Malicious Packages](https://github.com/ossf/malicious-packages)（OSV 形式、Apache-2.0）の `osv/malicious` を取る
 2. `tools/mal-data/build_mal.py` が KMAL1（タブ区切りのテキストを gzip）に縮める
-   - 読むのは `osv/malicious/npm`・`osv/malicious/pypi` だけ。取り下げ（`osv/withdrawn`）は読まない
+   - エコシステムは各報告の `affected.package.ecosystem` で決める。取り下げ（`osv/withdrawn`）は読まない
+   - `mal.kmal.gz` は npm・PyPI だけ（`--ecosystems npm,pypi`、既定）。v0.5.13 以前の kanmon は知らないエコシステムの行があると一覧全体を拒むため、これを残す
+   - `mal2.kmal.gz` は npm・PyPI・RubyGems・Go・crates.io・Packagist（`--ecosystems all`）。v0.5.14 以降の kanmon の既定。知らないエコシステムの行は飛ばして読む
    - 範囲が「最初から・上限なし」のものは全版（`*`）。それ以外は列挙された版と範囲を持つ
-   - 名前は正規化する（npm は小文字、PyPI は PEP 503）
+   - 名前は正規化する（npm・RubyGems・Packagist は小文字、PyPI は PEP 503、crates.io は小文字で `_` を `-` に。Go のモジュールパスは大文字小文字を区別するのでそのまま）
    - 作成時刻は報告の `modified` の最大。同じ入力なら同じ出力になる
-3. CI が minisign で署名し、Release「mal-data」の `mal.kmal.gz`・`mal.kmal.gz.minisig`・`mal.kmal.gz.sha256` を差し替える（本体 → 署名 → `.sha256` の順）
+3. CI が minisign で署名し、Release「mal-data」の `mal.kmal.gz`・`mal2.kmal.gz` と、それぞれの `.minisig`・`.sha256` を差し替える（本体 → 署名 → `.sha256` の順）
 4. kanmond が毎日（端末ごとに最大 6 時間ずらす）`.sha256` を取り、変わっていれば本体と署名を取る
+   - 既定は `mal2.kmal.gz`。取れないとき（kanmon-data がまだ配っていない等）は `mal.kmal.gz` を取る
+   - 設定ファイルに v0.5.13 以前の既定の URL（`mal.kmal.gz`）が書いてあれば、`mal2.kmal.gz` に読み替える
    - https のみ・TLS の検証は外さない・大きさの上限（本体 64MiB、展開後 128MiB）
    - SHA-256 と署名を確かめ、形式を検査する。作成時刻が手元より古いもの（巻き戻し）は使わない
    - どれかに通らなければ前回分を使い続ける
-5. `kanmonctl inspect`・`kanmonctl mal` が、置き場所の一覧を**署名を確かめてから**読む
+5. `kanmonctl inspect`・`kanmonctl mal`・`kanmon guard`・ロックファイルの照合が、置き場所の一覧を**署名を確かめてから**読む
 
 2026-12 の実データ：npm 約 22.6 万件・PyPI 約 1.2 万件、gzip で約 2.3MB。読み込みは 0.3 秒ほど（リリースビルド）。
 

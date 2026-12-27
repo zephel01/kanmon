@@ -404,6 +404,8 @@ pub fn parse_msg(line: &str) -> Result<GuardMsg> {
             let ok_name = match eco {
                 Eco::Npm => valid_npm_name(&name),
                 Eco::Pypi => valid_pypi_name(&name),
+                // guard がまだ扱わないエコシステムの知らせは受けない
+                _ => false,
             };
             if !ok_name {
                 bail!("名前の形が違います");

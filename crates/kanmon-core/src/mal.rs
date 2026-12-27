@@ -34,6 +34,14 @@ const MAX_FIELD: usize = 512;
 pub enum Eco {
     Npm,
     Pypi,
+    /// RubyGems（v0.5.14）
+    Rubygems,
+    /// Go modules（v0.5.14）
+    Go,
+    /// crates.io（v0.5.14）
+    Crates,
+    /// Packagist・Composer（v0.5.14）
+    Packagist,
 }
 
 impl Eco {
@@ -41,6 +49,10 @@ impl Eco {
         match s.to_ascii_lowercase().as_str() {
             "npm" => Some(Eco::Npm),
             "pypi" => Some(Eco::Pypi),
+            "rubygems" | "gem" => Some(Eco::Rubygems),
+            "go" => Some(Eco::Go),
+            "crates" | "crates.io" | "cargo" => Some(Eco::Crates),
+            "packagist" | "composer" => Some(Eco::Packagist),
             _ => None,
         }
     }
@@ -48,15 +60,24 @@ impl Eco {
         match self {
             Eco::Npm => "npm",
             Eco::Pypi => "pypi",
+            Eco::Rubygems => "rubygems",
+            Eco::Go => "go",
+            Eco::Crates => "crates",
+            Eco::Packagist => "packagist",
         }
     }
 }
 
-/// 名前の正規化。npm は小文字（スコープ付きもそのまま小文字に）、PyPI は PEP 503（小文字、`-_.` の連続を `-`）
+/// 名前の正規化。npm は小文字（スコープ付きもそのまま小文字に）、PyPI は PEP 503（小文字、`-_.` の連続を `-`）、
+/// RubyGems・Packagist は小文字、crates.io は小文字で `_` を `-` に、Go はモジュールのパスをそのまま（大文字小文字を区別）
 pub fn normalize(eco: Eco, name: &str) -> String {
+    if eco == Eco::Go {
+        return name.trim().to_string();
+    }
     let n = name.trim().to_ascii_lowercase();
     match eco {
-        Eco::Npm => n,
+        Eco::Npm | Eco::Rubygems | Eco::Packagist | Eco::Go => n,
+        Eco::Crates => n.replace('_', "-"),
         Eco::Pypi => {
             let mut out = String::with_capacity(n.len());
             let mut sep = false;
@@ -220,6 +241,8 @@ impl MalDb {
             bail!("行数が上限を超えています");
         }
         let mut db = MalDb { generated, ..Default::default() };
+        // 知らないエコシステムの行（新しい一覧を古い版が読んだとき）は読み飛ばす。行数には数える
+        let mut skipped = 0usize;
         for (i, line) in it.enumerate() {
             if line.is_empty() {
                 continue;
@@ -231,7 +254,10 @@ impl MalDb {
             if f.len() != 4 || !f[..3].iter().all(|x| field_ok(x)) || f[3].is_empty() || f[3].len() > 64 * 1024 {
                 bail!("{} 行目の形が違います", i + 2);
             }
-            let eco = Eco::parse(f[0]).with_context(|| format!("{} 行目のエコシステム", i + 2))?;
+            let Some(eco) = Eco::parse(f[0]) else {
+                skipped += 1;
+                continue;
+            };
             let (all, versions, ranges) = parse_spec(f[3]).with_context(|| format!("{} 行目", i + 2))?;
             db.map.entry((eco, normalize(eco, f[1]))).or_default().push(Entry {
                 id: f[2].to_string(),
@@ -241,8 +267,8 @@ impl MalDb {
             });
             db.lines += 1;
         }
-        if db.lines != count {
-            bail!("行数が合いません（見出し {count}・実際 {}）", db.lines);
+        if db.lines + skipped != count {
+            bail!("行数が合いません（見出し {count}・実際 {}）", db.lines + skipped);
         }
         Ok(db)
     }
@@ -299,7 +325,8 @@ pub fn in_range(eco: Eco, r: &Range, v: &str) -> bool {
 
 /// 版を比べる。npm（SEMVER）は SemVer 2.0、PyPI は PEP 440 の公開版の主な形。比べられないときは None
 pub fn cmp_version(eco: Eco, semver: bool, a: &str, b: &str) -> Option<std::cmp::Ordering> {
-    if eco == Eco::Npm || semver {
+    // Go・crates.io の版は SemVer（Go は先頭に v）
+    if matches!(eco, Eco::Npm | Eco::Go | Eco::Crates) || semver {
         let pa = semver::Version::parse(a.trim().trim_start_matches(['v', '='])).ok()?;
         let pb = semver::Version::parse(b.trim().trim_start_matches(['v', '='])).ok()?;
         return Some(pa.cmp(&pb));
@@ -410,7 +437,10 @@ npm\tweird\tMAL-6\tr=SEMVER:0:-:\n";
         assert!(MalDb::parse("").is_err());
         assert!(MalDb::parse("KMAL2\t1\t0\n").is_err());
         assert!(MalDb::parse("KMAL1\t1\t2\nnpm\ta\tMAL-1\t*\n").is_err(), "行数が合わない");
-        assert!(MalDb::parse("KMAL1\t1\t1\ncargo\ta\tMAL-1\t*\n").is_err(), "知らないエコシステム");
+        // 知らないエコシステムの行は読み飛ばす（行数には数える）
+        let db = MalDb::parse("KMAL1\t1\t2\nmaven\ta\tMAL-1\t*\nnpm\tb\tMAL-2\t*\n").unwrap();
+        assert_eq!(db.len(), 1);
+        assert!(db.lookup(Eco::Npm, "b", None).is_some());
         assert!(MalDb::parse("KMAL1\t1\t1\nnpm\ta\tMAL-1\n").is_err(), "列が足りない");
         assert!(MalDb::parse("KMAL1\t1\t1\nnpm\ta\tMAL-1\tr=SEMVER:0:x:1\n").is_err());
         assert!(MalDb::parse("KMAL1\t1\t1\nnpm\ta\u{7}\tMAL-1\t*\n").is_err(), "制御文字");
@@ -462,5 +492,21 @@ npm\tweird\tMAL-6\tr=SEMVER:0:-:\n";
         let db = MalDb::from_bytes(&std::fs::read(p).unwrap()).unwrap();
         eprintln!("{} 件 {:?}", db.len(), t.elapsed());
         assert!(db.len() > 100_000);
+    }
+
+    #[test]
+    fn other_ecosystems() {
+        let db = MalDb::parse(
+            "KMAL1\t1\t4\nrubygems\tevil-gem\tMAL-R\tv=1.0.0\ngo\tgithub.com/Evil/mod\tMAL-G\tr=SEMVER:1.2.0:f:1.3.0\ncrates\tevil-crate\tMAL-C\t*\npackagist\tevil/pkg\tMAL-P\tv=2.0.0\n",
+        )
+        .unwrap();
+        assert_eq!(db.lookup(Eco::Rubygems, "Evil-Gem", Some("1.0.0")).unwrap().id, "MAL-R");
+        assert!(db.lookup(Eco::Go, "github.com/Evil/mod", Some("v1.2.5")).is_some(), "Go は v 付きの SemVer");
+        assert!(db.lookup(Eco::Go, "github.com/Evil/mod", Some("v1.3.0")).is_none());
+        assert!(db.lookup(Eco::Go, "github.com/evil/mod", Some("v1.2.5")).is_none(), "Go のパスは大文字小文字を区別");
+        assert!(db.lookup(Eco::Crates, "evil_crate", Some("0.1.0")).is_some(), "crates.io は _ と - を同じに扱う");
+        assert!(db.lookup(Eco::Packagist, "Evil/Pkg", Some("2.0.0")).is_some());
+        assert_eq!(Eco::parse("crates.io"), Some(Eco::Crates));
+        assert_eq!(Eco::parse("gem"), Some(Eco::Rubygems));
     }
 }
