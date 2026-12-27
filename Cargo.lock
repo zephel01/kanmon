@@ -756,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "kanmon-core"
-version = "0.5.11"
+version = "0.5.12"
 dependencies = [
  "anyhow",
  "base64",
@@ -774,11 +774,12 @@ dependencies = [
  "serde_yaml",
  "sha1",
  "sha2 0.10.9",
+ "toml",
 ]
 
 [[package]]
 name = "kanmon-guard"
-version = "0.5.11"
+version = "0.5.12"
 dependencies = [
  "anyhow",
  "base64",
@@ -794,7 +795,7 @@ dependencies = [
 
 [[package]]
 name = "kanmon-net"
-version = "0.5.11"
+version = "0.5.12"
 dependencies = [
  "anyhow",
  "rustls",
@@ -805,7 +806,7 @@ dependencies = [
 
 [[package]]
 name = "kanmonctl"
-version = "0.5.11"
+version = "0.5.12"
 dependencies = [
  "anyhow",
  "base64",
@@ -825,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "kanmond"
-version = "0.5.11"
+version = "0.5.12"
 dependencies = [
  "anyhow",
  "chrono",

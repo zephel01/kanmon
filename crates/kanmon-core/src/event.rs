@@ -127,6 +127,52 @@ pub struct ModelFacts {
     pub downloaded_by: Option<DownloadedBy>,
 }
 
+/// ロックファイルの照合（`kanmon.lock.*`、v0.5.12）
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct LockFacts {
+    /// npm / pnpm / yarn / uv / poetry / requirements
+    pub format: String,
+    /// 読んだパッケージの数
+    pub packages: usize,
+    /// 版を固定していない行（requirements）
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unpinned: usize,
+    /// 悪性の一覧に当たった版がある（L1）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub malicious: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hits: Vec<crate::lockfile::LockHit>,
+    /// 取得元が通常のレジストリ以外のものがある（L2）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub odd: bool,
+    /// 通常以外の取得元（上限 20 件）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub odd_sources: Vec<crate::lockfile::OddSource>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub odd_total: usize,
+    /// ループバック宛の URL（guard 等の手元の代理）が残っている（L3）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_proxy: bool,
+    /// 読めなかった（L4）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreadable: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+    /// changed（ロックファイルが変わった・初めて見た）/ mal_updated（悪性の一覧が更新された）
+    pub reason: String,
+    /// 悪性の一覧の作成時刻（UNIX 秒。一覧が無いときは 0）
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub mal_generated: i64,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+fn is_zero_i64(n: &i64) -> bool {
+    *n == 0
+}
+
 /// kanmon guard の判定（`kanmon.guard.*`、v0.5.10）
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct GuardFacts {
@@ -437,6 +483,9 @@ pub struct KanmonInfo {
     /// ローカル LLM のモデルの検査（`network.kind = model`、v0.5.11）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelFacts>,
+    /// ロックファイルの照合（`network.kind = lockfile`、v0.5.12）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock: Option<LockFacts>,
     /// 危険（CRITICAL・WARN）と判定したモデルがある間（判定から `[model] alert_days` 日）。M4・M5 の前提
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub model_alert_active: bool,

@@ -57,6 +57,8 @@ pub struct Config {
     pub guard: GuardCfg,
     /// ローカル LLM のモデルの検査（hf-model-audit を呼ぶ、v0.5.11）
     pub model: ModelCfg,
+    /// ロックファイルの照合（v0.5.12）
+    pub lock: LockCfg,
 }
 
 /// ローカル LLM のモデルの検査。モデルの置き場を見張り、新しい GGUF・Ollama のモデルを、
@@ -96,6 +98,29 @@ impl Default for ModelCfg {
             rescan_days: 7,
             alert_days: 7,
         }
+    }
+}
+
+/// ロックファイルの照合（v0.5.12）。作業フォルダのロックファイルを見張り、固定された版を悪性の一覧と照合する
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LockCfg {
+    pub enabled: bool,
+    /// 見張る場所（`~/` は各ユーザーのホーム）。空なら `[persistence] roots`
+    pub roots: Vec<String>,
+    /// 場所を見る間隔（秒）
+    pub interval_s: u64,
+    /// 最後の更新からこの秒数たってから読む（書き込み途中を読まない）
+    pub settle_s: u64,
+    /// たどる深さ
+    pub max_depth: usize,
+    /// 通常のレジストリとして扱う社内のホスト（L2 から外す）
+    pub extra_registries: Vec<String>,
+}
+
+impl Default for LockCfg {
+    fn default() -> Self {
+        Self { enabled: true, roots: vec![], interval_s: 600, settle_s: 30, max_depth: 6, extra_registries: vec![] }
     }
 }
 
@@ -573,6 +598,7 @@ impl Default for Config {
             mal: MalCfg::default(),
             guard: GuardCfg::default(),
             model: ModelCfg::default(),
+            lock: LockCfg::default(),
         }
     }
 }

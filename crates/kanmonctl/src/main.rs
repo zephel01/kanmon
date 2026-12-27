@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 mod guardcmd;
 mod inspect;
+mod lockcmd;
 mod malcmd;
 mod modelcmd;
 mod web;
@@ -57,6 +58,31 @@ enum ModelCmd {
         json: bool,
     },
     /// kanmond が調べたモデルと判定（ファイルごとに最新）
+    List {
+        #[arg(long, default_value = default_jsonl())]
+        file: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum LockCmd {
+    /// ロックファイル（フォルダなら下をたどる）を悪性の一覧と照合する。終了コード：0 = 問題なし、3 = 悪性あり、2 = 通常以外の取得元、1 = エラー
+    Check {
+        #[arg(required = true)]
+        targets: Vec<PathBuf>,
+        #[arg(long)]
+        json: bool,
+        /// 通常のレジストリとして扱う社内のホスト（複数可）
+        #[arg(long = "extra-registry")]
+        extra: Vec<String>,
+        /// 一覧のファイル（既定は kanmond が取得したもの。`<file>.minisig` も要る）
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// 署名の公開鍵（minisign、base64。既定は埋め込み）
+        #[arg(long)]
+        pubkey: Option<String>,
+    },
+    /// kanmond が照合したロックファイルと結果（ファイルごとに最新）
     List {
         #[arg(long, default_value = default_jsonl())]
         file: PathBuf,
@@ -235,6 +261,11 @@ enum Cmd {
     Model {
         #[command(subcommand)]
         cmd: ModelCmd,
+    },
+    /// ロックファイルの照合（固定された版を悪性の一覧と照合する。ネットワークには出ない）
+    Lock {
+        #[command(subcommand)]
+        cmd: LockCmd,
     },
     /// kanmon guard（手元のレジストリの代理。npm・pip を入れる前に止める）の設定と状態
     Guard {
@@ -626,6 +657,21 @@ fn main() -> Result<()> {
             let code = match cmd {
                 ModelCmd::Check { target, json } => modelcmd::run_check(&target, json),
                 ModelCmd::List { file } => modelcmd::run_list(&file),
+            };
+            match code {
+                Ok(c) => std::process::exit(c),
+                Err(e) => {
+                    eprintln!("エラー: {e:#}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Cmd::Lock { cmd } => {
+            let code = match cmd {
+                LockCmd::Check { targets, json, extra, file, pubkey } => {
+                    lockcmd::run_check(&targets, json, &extra, file.as_deref(), pubkey.as_deref())
+                }
+                LockCmd::List { file } => lockcmd::run_list(&file),
             };
             match code {
                 Ok(c) => std::process::exit(c),

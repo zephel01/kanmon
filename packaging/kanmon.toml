@@ -175,3 +175,12 @@ enabled = true
 # auditor = "/Users/you/.local/bin/hf-model-audit"
 # 追加で見張る場所（~/ は各ユーザーのホーム）
 # roots = ["~/models"]
+
+# ロックファイルの照合（v0.5.12、docs/lockfile.md）。作業フォルダのロックファイル（package-lock・pnpm-lock・
+# yarn.lock・uv.lock・poetry.lock・requirements*.txt）を見張り、固定された版を悪性の一覧と照合する。読むだけ
+[lock]
+enabled = true
+# 見張る場所（~/ は各ユーザーのホーム）。空なら [persistence] roots
+# roots = ["~/works"]
+# 通常のレジストリとして扱う社内のホスト（L2 から外す）
+# extra_registries = ["npm.corp.example"]
