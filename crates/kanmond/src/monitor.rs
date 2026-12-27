@@ -779,7 +779,7 @@ impl Monitor {
             out: d.bytes,
             window_s: self.cfg.volume.window_s,
             open_size: sum.total_size,
-            out_per_open: (sum.total_size > 0).then(|| d.bytes as f64 / sum.total_size as f64),
+            out_per_open: (sum.total_size > 0).then_some(d.bytes as f64 / sum.total_size as f64),
             own_profile_only: e
                 .process
                 .executable
