@@ -1,0 +1,53 @@
+# ローカル LLM のモデルの検査（v0.5.11）。kanmond がモデルの置き場を見張り、新しい GGUF・Ollama のモデルを
+# ファイルの持ち主のユーザーで hf-model-audit に調べさせた結果（network.kind = model、kanmon.model.*）。
+# M4・M5 は、危険と判定したモデルがある間（kanmon.model_alert_active）の接続に当たる。
+lists:
+  # モデルの実行環境（配下でシェル・ダウンロードのコマンドが動くのは、テンプレートに仕込まれた指示の疑い）
+  model_runtimes: [ollama, llama-server, llama-cli, llama-run, llamafile, "LM Studio", lms, koboldcpp, jan, Jan, gpt4all, GPT4All]
+
+detections:
+  - id: M1
+    name: model_critical
+    points: 100
+    description: モデルの検査が CRITICAL（末尾に実行ファイル・圧縮データ、テンプレートに危険な指示、既知の悪性モデル 等）
+    kinds: [model]
+    when: { field: kanmon.model.verdict, op: eq, value: CRITICAL }
+
+  - id: M2
+    name: model_warn
+    points: 60
+    description: モデルの検査が WARN（正体不明の末尾データ、テンプレートの要確認の記述 等）
+    kinds: [model]
+    when: { field: kanmon.model.verdict, op: eq, value: WARN }
+
+  - id: M3
+    name: model_unscanned
+    points: 10
+    description: 新しいモデルを検査できなかった（hf-model-audit が無い・失敗した・読めない）
+    kinds: [model]
+    when: { field: kanmon.model.verdict, op: in, value: [error, unscanned] }
+
+  - id: M4
+    name: model_runtime_child_net
+    points: 40
+    description: 危険と判定したモデルがある間に、モデルの実行環境（Ollama・llama-server・LM Studio 等）の配下からシェル・ダウンロードのコマンドが外へつないだ
+    kinds: [connect]
+    when:
+      all:
+        - { field: kanmon.model_alert_active, op: eq, value: true }
+        - { field: process.parent_chain, op: in, value: "@model_runtimes", ci: true }
+        - any:
+            - { field: process.name, op: in, value: ["@shells_interp", "@downloaders"], ci: true }
+            # python3.13 等、版の付いたインタプリタ
+            - { field: process.name, op: regex, value: "^(python|ruby|perl|node)[0-9.]+$" }
+
+  - id: M5
+    name: model_agent_child_net
+    points: 30
+    description: 危険と判定したモデルがある間に、AI エージェントの配下からシェル・ダウンロードのコマンドが外へつないだ（テンプレートがツールを呼ばせる手口。ローカルモデルをエージェントにつないでいる場合）
+    kinds: [connect]
+    when:
+      all:
+        - { field: kanmon.model_alert_active, op: eq, value: true }
+        - { field: process.parent_chain, op: in, value: "@ai_clis", ci: true }
+        - { field: process.name, op: in, value: "@downloaders", ci: true }

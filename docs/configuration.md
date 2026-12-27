@@ -35,6 +35,8 @@
 | `[mal] enabled` / `url` / `refresh_hours` | true / kanmon-data の Release「mal-data」/ 24 | 既知の悪性パッケージの一覧（OpenSSF Malicious Packages、npm・PyPI）を毎日取る。`.sha256` を先に取り、変わっていれば本体と署名（`.minisig`）を取って確かめる。作成時刻が手元より古いもの（巻き戻し）は使わない。kanmond 自身は読まず、`kanmonctl inspect`・`kanmonctl mal` が読む |
 | `[guard] enabled` | false | kanmon guard（手元のレジストリの代理）を使う前提で見張る：npm・pip がレジストリへ直接つないだら G1、`~/.npmrc`・pip.conf の取得先が guard 以外に変わったら G2。`kanmonctl guard setup` の後に true にする（v0.5.10） |
 | `[guard] socket` / `user` / `allowed_uids` / `port` | macOS `/var/run/kanmond.guard.sock`・Linux `/run/kanmon/guard.sock` / macOS `_kanmonguard`・Linux `kanmon-guard` / [] / 18873 | guard の判定を受けるソケット（空文字で無効）。受けるのは `user` と root と `allowed_uids` からの接続だけ。`port` は guard の待ち受けで、判定の送信元ポートから頼んだプロセスを引くのに使う。guard 本体の設定（クールダウン等）は起動引数（[docs/guard.md](guard.md)） |
+| `[model] enabled` / `auditor` / `roots` | true / 自動 / [] | ローカル LLM のモデルの検査（v0.5.11）。Hugging Face のキャッシュ・Ollama・LM Studio・llama.cpp と `roots` を見張り、新しい GGUF をファイルの持ち主のユーザーで hf-model-audit に調べさせる。`auditor` が空なら持ち主の `~/.local/bin`・`/opt/homebrew/bin`・`/usr/local/bin`・`/usr/bin` から探す（[docs/model.md](model.md)） |
+| `[model] interval_s` / `settle_s` / `tail_limit` / `timeout_s` / `rescan_days` / `alert_days` | 300 / 120 / "512M" / 900 / 7 / 7 | 置き場を見る間隔、書き込みが落ち着いたとみなす時間、hf-model-audit の `--tail-limit`、1 件の上限、調べ直す間隔（日）、M4・M5 の前提の長さ（日） |
 | `[mal] dir` / `file` / `pubkey` | macOS `/Library/Application Support/kanmon/mal`、Linux `/var/cache/kanmon/mal` / 空 / 埋め込み | 置き場所（誰でも読める）/ 手元のファイルを使うとき（`<file>.minisig` も要る。書くと取得しない）/ 署名の公開鍵（minisign、base64）。署名の無い・合わない一覧は使わない |
 | `[dns] private_ok_suffixes` | 空 | プライベート IP に解決されても知らせない接尾辞（社内ドメイン等）。`.local`・`.test`・`ts.net` 等は最初から対象外 |
 
@@ -83,6 +85,7 @@ Linux は `sudo packaging/install-linux.sh`。どちらも、動いている古�
 | `kanmonctl web [--port 0] [--no-open] [--idle-exit 秒]` | 履歴とプロセスのつながりをブラウザで見る（127.0.0.1 だけ。読み取り専用）。`sudo` 不要 |
 | `kanmonctl guard setup [--npm-only\|--pip-only] [--dry-run]` / `remove` / `status` | 自分の `~/.npmrc`・pip.conf を kanmon guard に向ける（前のファイルは `*.kanmon-guard.bak` に控える）/ 外して前の値に戻す / guard の状態と自分の設定。`sudo` なしで（v0.5.10） |
 | `sudo kanmonctl guard pause <15m\|1h>` / `sudo kanmonctl guard resume` | 一時的な素通し（最長 60 分。公開直後の版・確かめられないものも通す。悪性の一覧とハッシュは見続ける）/ 終える。root だけ |
+| `kanmonctl model check <path\|owner/name> [--json]` / `sudo kanmonctl model list` | hf-model-audit でモデルを調べる（手元のファイルは `gguf`、Hugging Face のリポジトリは入れる前の `repo`）/ kanmond が調べたモデルと判定（v0.5.11） |
 | `kanmonctl scan [--root DIR] [--system] [--risky] [--kind KIND] [--json]` | 居座りの走査（Claude Code のフック、VS Code の folderOpen、`.pth`、Git のフック、自動起動等）。読むだけ。既定は `~/kanmon-work`。`--kind pth_exec` で Python の起動のたびに動く `.pth` の import 行だけを、システムの Python も含めて一覧にする（読み込むモジュール名つき）。`sudo` 不要 |
 
 ログは root 専用なので、通常は `sudo` を付けて実行します。netmon 時代のログ（`netmon.*` 欄）も自動で読み替えます。

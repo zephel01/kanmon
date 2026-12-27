@@ -104,6 +104,12 @@ pub struct Monitor {
     guard_ports: HashMap<u16, (ev::Process, Instant)>,
     /// guard の専用ユーザーの uid（kanmon guard 自身の接続を見分けるため）
     guard_uid: Option<u32>,
+    /// モデルの検査の結果（v0.5.11）
+    model_rx: Option<Receiver<crate::modelwatch::ModelMsg>>,
+    /// 危険と判定したモデルがある間の終わり（UNIX 秒）。M4・M5 の前提
+    model_alert_until: i64,
+    /// モデルの配布元へつないだ最近のプロセス（落としたプロセスの推定。30 分）
+    model_dl: std::collections::VecDeque<(i64, ev::DownloadedBy)>,
     pub print: bool,
 }
 
@@ -189,6 +195,7 @@ impl Monitor {
                 detections: dets.detections.len(),
                 intel: intel.len(),
                 events_path: cfg.jsonl.path.display().to_string(),
+                guard_enabled: cfg.guard.enabled,
                 // 起動直後から件数と学習期間を出す。最初の走査（macOS ではプロセスの署名の確認で
                 // 数十秒かかることがある）が終わるまで、メニューに 0 件と出ないように
                 counts_24h: store
@@ -243,6 +250,13 @@ impl Monitor {
                     None
                 }
             }
+        };
+        let model_rx = if cfg.model.enabled {
+            let (tx, rx) = std::sync::mpsc::channel();
+            crate::modelwatch::spawn(cfg.model.clone(), cfg.data_dir.clone(), tx);
+            Some(rx)
+        } else {
+            None
         };
         let notifier = Notifier::new(&cfg.notify, Some(shared.clone()));
         let rules_mtime = std::fs::metadata(&cfg.rules_file).and_then(|m| m.modified()).ok();
@@ -331,6 +345,9 @@ impl Monitor {
             guard_pending: vec![],
             guard_ports: HashMap::new(),
             guard_uid: crate::guardlink::uid_of(&cfg.guard.user),
+            model_rx,
+            model_alert_until: 0,
+            model_dl: std::collections::VecDeque::new(),
             print: false,
             cfg,
         })
@@ -477,6 +494,28 @@ impl Monitor {
     }
 
     fn housekeeping(&mut self) {
+        // モデルの検査の結果（v0.5.11）
+        let mut model_msgs = vec![];
+        if let Some(rx) = &self.model_rx {
+            while let Ok(m) = rx.try_recv() {
+                model_msgs.push(m);
+            }
+        }
+        for m in model_msgs {
+            match m {
+                crate::modelwatch::ModelMsg::AlertSince(t) => {
+                    if let Some(t) = t {
+                        self.model_alert_until =
+                            self.model_alert_until.max(t + self.cfg.model.alert_days as i64 * 86_400);
+                    }
+                }
+                crate::modelwatch::ModelMsg::Result(r) => {
+                    if let Err(e) = self.emit_model(*r) {
+                        crate::logln!("モデルの検査のイベントを保存できません: {e:#}");
+                    }
+                }
+            }
+        }
         // 検知ルール・許可ルールのホットリロード（5 秒ごと）
         if self.last_reload_check.elapsed() > Duration::from_secs(5) {
             self.last_reload_check = Instant::now();
@@ -750,6 +789,27 @@ impl Monitor {
         } else {
             e.process.uid = s.uid;
             e.process.user = s.uid.and_then(user_name);
+        }
+
+        // ---- モデル（v0.5.11）：危険なモデルがある間か。モデルの配布元へつないだプロセスを覚える
+        e.kanmon.model_alert_active = self.model_alert_until > now_s;
+        if kind == "connect" {
+            if let Some(dom) = e.destination.as_ref().and_then(|d| d.domain.clone()) {
+                if is_model_host(&dom) {
+                    self.model_dl.push_back((
+                        now_s,
+                        ev::DownloadedBy {
+                            name: e.process.name.clone().unwrap_or_default(),
+                            pid: e.process.pid,
+                            parent_chain: e.process.parent_chain.clone(),
+                            domain: dom,
+                        },
+                    ));
+                    while self.model_dl.len() > 50 || self.model_dl.front().is_some_and(|x| now_s - x.0 > 1800) {
+                        self.model_dl.pop_front();
+                    }
+                }
+            }
         }
 
         // ---- 事実（facts）
@@ -1621,6 +1681,80 @@ impl Monitor {
         }
     }
 
+    fn emit_model(&mut self, r: crate::modelwatch::ModelResult) -> Result<()> {
+        let now = Utc::now().timestamp();
+        let learning = self.learning();
+        if matches!(r.verdict.as_str(), "CRITICAL" | "WARN") {
+            self.model_alert_until =
+                self.model_alert_until.max(r.scanned_at + self.cfg.model.alert_days as i64 * 86_400);
+        }
+        let (checks, findings) = match &r.report {
+            Some(rep) => {
+                let n = kanmon_core::model::notable(rep);
+                let mut checks: Vec<String> = n.iter().map(|f| f.check.clone()).collect();
+                checks.dedup();
+                let findings = n
+                    .iter()
+                    .take(5)
+                    .map(|f| ev::ModelFinding {
+                        severity: f.severity.clone(),
+                        check: f.check.clone(),
+                        title: f.title.clone(),
+                    })
+                    .collect();
+                (checks, findings)
+            }
+            None => (vec![], vec![]),
+        };
+        let downloaded_by = self.model_dl.iter().rev().find(|x| now - x.0 <= 1800).map(|x| x.1.clone());
+        let mut e = Event {
+            timestamp: Local::now().to_rfc3339_opts(SecondsFormat::Millis, false),
+            event: ev::EventMeta {
+                id: self.next_id(),
+                kind: if r.verdict == "OK" { "event" } else { "alert" }.into(),
+                action: "model_scan".into(),
+                outcome: None,
+            },
+            host: ev::Host { name: self.host.clone(), os: self.os.into() },
+            network: ev::Network {
+                kind: "model".into(),
+                direction: "none".into(),
+                transport: "file".into(),
+                scope: None,
+            },
+            file: Some(ev::File { path: r.path.clone() }),
+            ..Default::default()
+        };
+        e.kanmon.mode = if learning { "learning".into() } else { self.cfg.mode.clone() };
+        e.kanmon.learning = learning;
+        e.kanmon.model = Some(ev::ModelFacts {
+            verdict: r.verdict.clone(),
+            checks,
+            findings,
+            source: r.source.clone(),
+            repo: r.repo.clone(),
+            auditor_version: r.auditor_version.clone(),
+            error: r.error.clone(),
+            downloaded_by,
+        });
+        let mut v = serde_json::to_value(&e)?;
+        if r.size > 0 {
+            v["file"]["size"] = serde_json::json!(r.size);
+        }
+        let out = scoring::apply(&mut v, &self.dets, &self.rules, &self.cfg.thresholds);
+        self.store.insert_event(&v, now)?;
+        self.jsonl_write(&v)?;
+        if self.print {
+            println!("{}", serde_json::to_string(&v)?);
+        }
+        let (title, body) = kanmon_core::format::alert_text(&v);
+        self.record_alert(&v, out.level, out.score, "model", &title, &body);
+        let min = self.min_notify_level();
+        let dedup = format!("model|{}|{}", r.path, r.verdict);
+        self.notifier.send(Message { level: out.level, title, body, dedup_key: dedup }, min);
+        Ok(())
+    }
+
     fn emit_guard(&mut self, m: kanmon_core::guard::GuardMsg, client: Option<ev::Process>) -> Result<()> {
         use kanmon_core::guard::GuardMsg;
         let now = Utc::now().timestamp();
@@ -1848,6 +1982,17 @@ fn load_rules(cfg: &Config, strict: bool) -> Result<RuleSet> {
         kanmon_core::detect::check_owner(&cfg.rules_file)?;
     }
     RuleSet::load(&cfg.rules_file)
+}
+
+/// モデルの配布元（Hugging Face・Ollama）のホストか（落としたプロセスの推定に使う）
+fn is_model_host(d: &str) -> bool {
+    let d = d.trim_end_matches('.').to_ascii_lowercase();
+    let suffix = |s: &str| d == s || d.ends_with(&format!(".{s}"));
+    suffix("huggingface.co")
+        || suffix("hf.co")
+        || suffix("ollama.ai")
+        || suffix("ollama.com")
+        || d.ends_with(".r2.cloudflarestorage.com")
 }
 
 #[cfg(test)]

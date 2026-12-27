@@ -6,6 +6,21 @@
 
 ## [Unreleased]
 
+## [0.5.11] - 2026-12-27
+### 追加
+- ローカル LLM のモデルの検査（[docs/model.md](docs/model.md)）
+  - kanmond が Hugging Face のキャッシュ・Ollama・LM Studio・llama.cpp・Jan・GPT4All と `[model] roots` を見張る。見るのは名前・大きさ・時刻だけで、中身は読まない
+  - 新しい GGUF の書き込みが落ち着いたら、ファイルの持ち主のユーザーで [hf-model-audit](https://github.com/zephel01/hf-model-audit) を呼ぶ（root では動かさない。環境変数を消し、シェルを通さない）。Ollama はマニフェストからモデル本体の blob を取り、テンプレートは `host --no-walk` の `host.ollama_*` を使う
+  - 結果を `model-state.json` に残し、同じものは調べ直さない（hf-model-audit の版が上がったとき・7 日ごとに調べ直す）
+  - イベント `network.kind = model`（`kanmon.model.*`・`file.size`）。直前にモデルの配布元へつないだプロセスを「落としたとみられるプロセス」として付ける
+- 検知ルール `80-model.yaml`：M1（CRITICAL）、M2（WARN）、M3（検査できなかった）、M4（危険なモデルがある間に、モデルの実行環境の配下からシェル・ダウンロードのコマンドが外へ）、M5（同じ間に、AI エージェントの配下からダウンロードのコマンドが外へ）。`kanmon.model_alert_active`
+- `kanmonctl model check <path|owner/name>`（hf-model-audit を自分のユーザーで呼ぶ）・`kanmonctl model list`（検査した後に消したファイルは「（削除済み）」と付けて残す）
+- 状態ソケットの `guard_enabled`
+- ハーネスにケース Z（標準ライブラリだけで作るテスト用の GGUF。末尾は PE のシグネチャだけの無害なバイト列で、悪性のコードは使わない。root だけが読めるファイルが読めないことで、検査を root で動かしていないことも確かめる）
+
+### 変更
+- `kanmonctl guard setup` は、kanmond がすでに `[guard] enabled = true` なら、有効にする案内を出さない。`guard remove` は、有効なときだけ false に戻す案内を出す
+
 ## [0.5.10] - 2026-12-27
 ### 追加
 - kanmon guard：npm・pip を入れる前に止める、手元のレジストリの代理（新しい実行ファイル `kanmon-guard`、[docs/guard.md](docs/guard.md)）

@@ -54,7 +54,7 @@ detections:
 ## 参照できるフィールド
 | フィールド | 内容 |
 |---|---|
-| `network.kind` / `direction` / `transport` / `scope` | 種別（connect / accept / listen / raw_socket / beacon_report / dns_integrity / bytes_report / persistence / inspect / package / guard）、方向、tcp / udp / raw / packet / dns、loopback / lan / internet / all |
+| `network.kind` / `direction` / `transport` / `scope` | 種別（connect / accept / listen / raw_socket / beacon_report / dns_integrity / bytes_report / persistence / inspect / package / guard / model）、方向、tcp / udp / raw / packet / dns、loopback / lan / internet / all |
 | `process.executable` / `name` / `args` / `user` / `uid` | 実行ファイル、引数、ユーザー |
 | `process.code_signature.status` | apple / app_store / developer_id / signed_other / invalid / resources_modified（検証に失敗したが、変わったのはアプリの中のコード以外のファイルだけ。v0.5.5）/ adhoc / unsigned / package / unmanaged / unknown |
 | `process.code_signature.team_id` / `signing_id` / `package` | 署名者、パッケージ名 |
@@ -92,6 +92,9 @@ detections:
 | `package.name` / `version` / `type` | 調べたパッケージ（`inspect`）、kanmon guard が判定したパッケージ（`package`、v0.5.10）。type は pypi / npm。PyPI の名前は PEP 503 で正規化したもの |
 | `kanmon.guard.decision` / `reason` / `id` / `detail` / `what` / `paused_until` | kanmon guard の判定（`package`・`guard`、v0.5.10）：block（止めた）/ filter（パッケージ情報から悪性の版だけを外した）/ allow（通した）/ pause（素通しが始まった）。理由は malicious / cooldown / no_time / malformed / unverifiable / hash_mismatch / all_removed / paused / ok。`id` は悪性一覧の OSV の id、`what` は tarball / file / meta、`paused_until` は素通しの期限（UNIX 秒）。[docs/guard.md](guard.md) |
 | `kanmon.guard_active` | kanmond の `[guard] enabled = true`（npm・pip が guard を通る前提）。G1・G2 の前提（v0.5.10） |
+| `kanmon.model.verdict` / `checks` / `findings` / `source` / `repo` / `auditor_version` / `error` / `downloaded_by` | ローカル LLM のモデルの検査（`model`、v0.5.11）：判定（CRITICAL / WARN / OK / error / unscanned）、WARN 以上の hf-model-audit の check の ID、重い順の所見（上位 5 件の severity・check・title）、置き場（hf_cache / ollama / ollama_template / lmstudio / llamacpp / custom）、リポジトリ名・モデル名、hf-model-audit の版、検査できなかった理由、落としたとみられるプロセス（name・pid・parent_chain・domain）。[docs/model.md](model.md) |
+| `kanmon.model_alert_active` | 危険（CRITICAL・WARN）と判定したモデルがある間（判定から `[model] alert_days` 日）。M4・M5 の前提（v0.5.11） |
+| `file.size` | モデルの大きさ（`model`、バイト） |
 | `kanmon.inspect.features` / `count` / `base_version` | 差分から拾った特徴の一覧（[docs/inspect.md](inspect.md)）、所見の件数、比較した版（`inspect` のみ） |
 | `kanmon.persist.module` | `.pth` が最初に読み込むモジュールのトップレベル名（`persistence` の pth_exec のみ） |
 | `kanmon.persist_recent` | 直近（既定 24 時間）に、起動のたびに動く仕掛けが追加・変更された種類（pth_exec・claude_hook・vscode_folderopen・git_hook・rc_pipe・autostart）。通信のイベント（`connect`）に付く |
@@ -206,6 +209,17 @@ detections:
 | G3 / G3m | guard が止めた / 止めたのは既知の悪性パッケージ（合わせて critical） | +60 / +40 |
 | G4 | 一時的な素通しが始まった | +30 |
 | G5 | パッケージ情報から既知の悪性の版だけを外した（ほかの版は入れられる） | +30 |
+
+### ローカル LLM のモデルの検査（`80-model.yaml`、v0.5.11）
+`network.kind` が `model` のイベントは、kanmond がモデルの置き場を見張り、持ち主のユーザーで hf-model-audit に調べさせた結果。仕組みは [docs/model.md](model.md)。
+
+| ID | 内容 | 点 |
+|---|---|---|
+| M1 | モデルの検査が CRITICAL（末尾のペイロード・テンプレートの危険な指示・既知の悪性） | +100 |
+| M2 | モデルの検査が WARN | +60 |
+| M3 | 新しいモデルを検査できなかった（hf-model-audit が無い・失敗・読めない） | +10 |
+| M4 | 危険なモデルがある間に、モデルの実行環境（Ollama・llama-server・LM Studio 等）の配下からシェル・ダウンロードのコマンドが外へつないだ | +40 |
+| M5 | 危険なモデルがある間に、AI エージェントの配下からダウンロードのコマンドが外へつないだ | +30 |
 
 ### パッケージの更新の検査（`70-inspect.yaml`）
 イベントの `network.kind` は `inspect`。`kanmonctl inspect` が作り、特徴（I1〜I26）と組み合わせ（IC1〜IC6）で点数を付ける。一覧と点数は [docs/inspect.md](inspect.md)。

@@ -304,6 +304,9 @@ pub struct Snapshot {
     pub alerts: VecDeque<AlertItem>,
     pub last_event_at: Option<String>,
     pub events_path: String,
+    /// kanmon guard を使う前提で見張っている（`[guard] enabled`、v0.5.11）。false のときは出さない
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guard_enabled: bool,
 }
 
 pub struct Shared {
@@ -657,6 +660,7 @@ mod tests {
             alerts,
             last_event_at: Some("2026-11-18T12:30:00.123+09:00".into()),
             events_path: "/Library/Logs/kanmon/events.jsonl".into(),
+            guard_enabled: false,
         };
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/status-snapshot.json");
         let fixture: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();

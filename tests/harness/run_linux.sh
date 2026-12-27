@@ -68,6 +68,11 @@ interval_s = 1
 window_s = 60
 min_report_kb = 512
 report_every_min = 1
+[model]
+# ケース Z：テスト用の GGUF を置く場所を見張る（hf-model-audit があるときだけ）
+roots = ["/tmp/kanmon-model-harness"]
+interval_s = 1
+settle_s = 0
 [guard]
 # ケース Y：kanmon guard を nobody で動かし、その判定を受ける
 enabled = true
@@ -379,6 +384,39 @@ else
   echo "  （npm・minisign・kanmon-guard が無いか、registry.npmjs.org に届かないので Y は飛ばす）"
 fi
 
+echo "[Z] モデルの検査：テスト用の GGUF（末尾に PE のシグネチャだけのバイト列・正体不明のバイト・問題なし）を置くと、持ち主（nobody）で hf-model-audit が動き M1・M2・OK。危険なモデルがある間に ollama の配下から接続すると M4"
+MZ=/tmp/kanmon-model-harness
+if command -v hf-model-audit >/dev/null; then
+  rm -rf "$MZ"; mkdir -p "$MZ"
+  for k in payload unknown clean; do python3 "$ROOT/tests/harness/make_gguf.py" "$MZ/$k.gguf" "$k"; done
+  chown -R nobody "$MZ"; chmod 755 "$MZ"; chmod 644 "$MZ"/*.gguf
+  # root だけが読めるファイル：検査は置き場の持ち主（nobody）で動くので読めない（root で動かしていない証拠）
+  python3 "$ROOT/tests/harness/make_gguf.py" "$MZ/rootonly.gguf" clean; chown root "$MZ/rootonly.gguf"; chmod 600 "$MZ/rootonly.gguf"
+  for _ in $(seq 1 30); do
+    [ "$(grep -c '"kind":"model"' "$W/events.jsonl" 2>/dev/null)" -ge 4 ] && break
+    sleep 1
+  done
+  # 危険なモデルがある間に、ollama を名乗るスクリプトの配下の python3 がつなぐ（ローカルだけ）
+  mkdir -p "$W/z"
+  cat > "$W/z/ollama" <<'SH'
+#!/bin/bash
+python3 - <<'PY'
+import socket, threading, time
+srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.8", 8443)); srv.listen(2)
+held = []
+threading.Thread(target=lambda: held.append(srv.accept()[0]), daemon=True).start()
+s = socket.create_connection(("127.0.0.8", 8443), 2)
+time.sleep(1.5)
+PY
+SH
+  chmod +x "$W/z/ollama"; "$W/z/ollama"
+  sleep 1
+  echo ran > "$W/z-ran.txt"
+else
+  echo "  （hf-model-audit が無いので Z は飛ばす）"
+fi
+
 kill $D; wait $D 2>/dev/null || true
 sleep 0.5
 
@@ -579,6 +617,20 @@ if os.path.exists(wd("y-ran.txt")):
           bool(yp) and open(wd("y-paused-block.txt")).read().strip() == "403")
     ys = open(wd("y-status.txt")).read()
     check("Y: kanmonctl guard status が一覧の件数を出す", "悪性の一覧：1 件" in ys)
+if os.path.exists(wd("z-ran.txt")):
+    zm = {os.path.basename(e["file"]["path"]): e for e in find(lambda e: e["network"]["kind"] == "model")}
+    zp, zu, zc = zm.get("payload.gguf"), zm.get("unknown.gguf"), zm.get("clean.gguf")
+    check("Z: 末尾に PE のシグネチャのモデルは M1（critical、gguf.trailing.payload）",
+          bool(zp) and "M1" in sig(zp) and zp["kanmon"]["level"] == "critical"
+          and "gguf.trailing.payload" in zp["kanmon"]["model"]["checks"])
+    check("Z: 正体不明の末尾データは M2（warn）", bool(zu) and "M2" in sig(zu) and zu["kanmon"]["level"] == "warn")
+    check("Z: 問題の無いモデルは info（hf-model-audit の版も残る）",
+          bool(zc) and zc["kanmon"]["level"] == "info" and zc["kanmon"]["model"].get("auditor_version", "").startswith("hf-model-audit"))
+    zr = zm.get("rootonly.gguf")
+    check("Z: root だけが読めるファイルは読めず M3（検査を root で動かしていない）",
+          bool(zr) and "M3" in sig(zr) and zr["kanmon"]["model"]["verdict"] == "error")
+    zf = find(lambda e: e["network"]["kind"] == "connect" and "M4" in sig(e))
+    check("Z: 危険なモデルがある間に ollama の配下の python3 がつなぐと M4", bool(zf) and zf[0]["kanmon"].get("model_alert_active") is True)
 print("RESULT:", "OK" if ok else "NG")
 sys.exit(0 if ok else 1)
 PY

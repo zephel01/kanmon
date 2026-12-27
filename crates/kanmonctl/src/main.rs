@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 mod guardcmd;
 mod inspect;
 mod malcmd;
+mod modelcmd;
 mod web;
 
 #[derive(Parser)]
@@ -44,6 +45,21 @@ enum MalCmd {
         file: Option<PathBuf>,
         #[arg(long)]
         pubkey: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ModelCmd {
+    /// hf-model-audit でモデルを調べる（手元のファイルは gguf、Hugging Face の owner/name は入れる前の repo）
+    Check {
+        target: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// kanmond が調べたモデルと判定（ファイルごとに最新）
+    List {
+        #[arg(long, default_value = default_jsonl())]
+        file: PathBuf,
     },
 }
 
@@ -214,6 +230,11 @@ enum Cmd {
     Mal {
         #[command(subcommand)]
         cmd: MalCmd,
+    },
+    /// ローカル LLM のモデルの検査（hf-model-audit を呼ぶ）
+    Model {
+        #[command(subcommand)]
+        cmd: ModelCmd,
     },
     /// kanmon guard（手元のレジストリの代理。npm・pip を入れる前に止める）の設定と状態
     Guard {
@@ -592,6 +613,19 @@ fn main() -> Result<()> {
                     malcmd::run_check(&targets, file.as_deref(), pubkey.as_deref())
                 }
                 MalCmd::Status { file, pubkey } => malcmd::run_status(file.as_deref(), pubkey.as_deref()),
+            };
+            match code {
+                Ok(c) => std::process::exit(c),
+                Err(e) => {
+                    eprintln!("エラー: {e:#}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Cmd::Model { cmd } => {
+            let code = match cmd {
+                ModelCmd::Check { target, json } => modelcmd::run_check(&target, json),
+                ModelCmd::List { file } => modelcmd::run_list(&file),
             };
             match code {
                 Ok(c) => std::process::exit(c),
