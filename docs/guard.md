@@ -76,7 +76,7 @@ flowchart LR
 
 guard は判定ごとに 1 行の JSON を kanmond の guard 用ソケット（macOS `/var/run/kanmond.guard.sock`、Linux `/run/kanmon/guard.sock`）へ送ります。kanmond は guard のユーザーと root からの接続だけを受け、1 行の長さ（4 KiB）と 1 秒あたりの件数（200）に上限を置きます。
 
-kanmond は、判定に付いた送信元ポートから guard へつないだプロセスを引き、`process.*`（親子の `process.parent_chain`・`process.ancestors` を含む）を付けてイベントにします。npm は 1 秒足らずで終わるので、guard は新しい接続から最初の要求が来た時点で（判定の前に）その送信元ポートを知らせ、kanmond はすぐにプロセスを探して情報を取っておきます（macOS は `netstat -anv` の `process:pid` の列から。lsof の一覧より速いため。Linux は /proc の接続の一覧から）。引けなかったときは、プロセスの欄を空のまま記録します。
+kanmond は、判定に付いた送信元ポートから guard へつないだプロセスを引き、`process.*`（親子の `process.parent_chain`・`process.ancestors` を含む）を付けてイベントにします。npm は 1 秒足らずで終わるので、guard は新しい接続から最初の要求が来た時点で（判定の前に）その送信元ポートを知らせ、kanmond はすぐにプロセスを探して情報を取っておきます（macOS は `netstat -anv` の `process:pid` の列から。lsof の一覧より速いため。Linux は /proc の接続の一覧から）。引けなかったときは、プロセスの欄を空のまま記録します。kanmond の起動直後（脅威インテルの読み込み等の 20 秒ほど）は知らせをすぐに扱えないため、その間の要求は引けないことがあります。
 
 | 判定（`kanmon.guard.decision`） | いつ | ルール |
 |---|---|---|
@@ -89,7 +89,7 @@ kanmond は、判定に付いた送信元ポートから guard へつないだ�
 
 ## 迂回の見張り（kanmond の `[guard] enabled = true` のとき）
 
-- **G1**（+60）：npm・pnpm・yarn・pip の本体か配下が、`registry.npmjs.org`・`pypi.org`・`files.pythonhosted.org` へ直接つないだ。`--registry` の指定、プロジェクトの `.npmrc`、環境変数での上書き、設定の書き換えで起きます。宛先の名前は DNS・SNI の観測で付けるので、名前が分からない接続（社内の代理の中を通るもの等）には当たりません
+- **G1**（+60）：npm・pnpm・yarn・pip の本体か配下が、`registry.npmjs.org`・`pypi.org`・`files.pythonhosted.org` へ直接つないだ。`--registry` の指定、プロジェクトの `.npmrc`、環境変数での上書き、設定の書き換えで起きます。宛先の名前は DNS・SNI の観測で付けるので、名前が分からない接続（社内の代理の中を通るもの等）には当たりません。また、kanmond は接続の一覧を一定の間隔（既定 0.5 秒）で見るので、1 秒に満たずに終わる直接の取得（小さな `npm install` 等）は捉えられないことがあります（Mac の実機で確認。止めるのは guard 自身の判定なので、こちらはこの限界を受けません）
 - **G2**（+30）：`~/.npmrc` の `registry=`・pip.conf の `index-url` が guard 以外に変わった、または guard の行が消えた（居座りの走査で読む。既定 1 時間ごと）
 
 `npm publish`・`npm login` は guard を通らないので、レジストリへ直接行ってください（G1 が出ます）。
