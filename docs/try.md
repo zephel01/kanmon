@@ -31,11 +31,11 @@ kanmonctl try --json npm ci                   # 結果を JSON で
 1. **取得（手元）**
    - コードは動かさずに、パッケージを使い捨てのキャッシュ（`~/.cache/kanmon/try/<時刻>`）に落とします。
    - 手元の設定（kanmon guard 等）を通るので、既知の悪性・公開直後の版はここで止まります。
-   - npm：`npm install --package-lock-only --ignore-scripts` でロックファイルを作り、`npm ci --ignore-scripts --os=linux` でコンテナ向けの tarball を落とします。
+   - npm：`npm install --package-lock-only --ignore-scripts` でロックファイルを作り、`npm ci --ignore-scripts --os=linux` でコンテナ向け（Linux）に展開します。
    - pip・uv：`pip download --only-binary=:all:` で、コンテナ向け（Linux・python 3.12）の wheel だけを落とします。uv は `uv export --frozen` の結果を使います（ハッシュを照合）。
 2. **導入（コンテナ）**
    - コンテナの設定：ネットワーク無し（`--network none`）、ルートは読み取り専用、権限なし（`--cap-drop ALL`・`no-new-privileges`）、自分の uid、CPU・メモリ・時間の上限（既定 300 秒）
-   - 入れ方：キャッシュだけで入れます（`npm ci --offline`・`pip install --no-index`）。そのあと、直接の依存を一度 require・import します。
+   - 入れ方：npm は、手元で展開した `node_modules`（スクリプトは動かしていない）をそのまま渡し、コンテナの中では `npm rebuild` で導入時のスクリプト（preinstall・install・postinstall）だけを動かします。pip・uv は、落とした wheel だけで入れます（`pip install --no-index`）。そのあと、直接の依存を一度 require・import します。
    - 記録：`strace -ff` で、プロセスの起動・接続・ファイルを開く・作業フォルダの移動を記録します。
    - 仮のホームには、偽の認証情報（おとり）を置きます。`~/.ssh/id_ed25519`・`~/.aws/credentials`・`~/.config/gh/hosts.yml`・`~/.git-credentials`・`~/.docker/config.json`・`~/.kube/config` です。
 3. **判定**（下の表）
