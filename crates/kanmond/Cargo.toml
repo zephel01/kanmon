@@ -48,7 +48,9 @@ maintainer-scripts = "../../packaging/linux/debian"
 assets = [
   ["target/release/kanmond", "usr/sbin/", "755"],
   ["target/release/kanmonctl", "usr/bin/", "755"],
+  ["target/release/kanmon-guard", "usr/sbin/", "755"],
   ["../../packaging/linux/kanmond.service", "lib/systemd/system/", "644"],
+  ["../../packaging/linux/kanmon-guard.service", "lib/systemd/system/", "644"],
   ["../../packaging/kanmon.toml", "etc/kanmon/kanmon.toml", "644"],
   ["../../detections/*.yaml", "etc/kanmon/detections/", "644"],
   ["../../README.md", "usr/share/doc/kanmon/", "644"],
@@ -60,7 +62,9 @@ summary = "Per-process network monitor (observe and notify only)"
 assets = [
   { source = "target/release/kanmond", dest = "/usr/sbin/kanmond", mode = "755" },
   { source = "target/release/kanmonctl", dest = "/usr/bin/kanmonctl", mode = "755" },
+  { source = "target/release/kanmon-guard", dest = "/usr/sbin/kanmon-guard", mode = "755" },
   { source = "../../packaging/linux/kanmond.service", dest = "/usr/lib/systemd/system/kanmond.service", mode = "644" },
+  { source = "../../packaging/linux/kanmon-guard.service", dest = "/usr/lib/systemd/system/kanmon-guard.service", mode = "644" },
   { source = "../../packaging/kanmon.toml", dest = "/etc/kanmon/kanmon.toml", mode = "644", config = "noreplace" },
   { source = "../../detections/*.yaml", dest = "/etc/kanmon/detections/", mode = "644", config = true },
   { source = "../../README.md", dest = "/usr/share/doc/kanmon/README.md", mode = "644", doc = true },
@@ -70,4 +74,6 @@ pre_uninstall_script = "../../packaging/linux/rpm-preun"
 
 [package.metadata.generate-rpm.requires]
 libpcap = "*"
+# kanmon guard の専用ユーザーを作る useradd
+shadow-utils = "*"
 

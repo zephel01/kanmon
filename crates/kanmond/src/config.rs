@@ -53,6 +53,40 @@ pub struct Config {
     pub asn: AsnCfg,
     /// 既知の悪性パッケージの一覧（OpenSSF Malicious Packages）。kanmon-data の Release から毎日取る（v0.5.9）
     pub mal: MalCfg,
+    /// kanmon guard（手元のレジストリの代理、v0.5.10）との連携
+    pub guard: GuardCfg,
+}
+
+/// kanmon guard との連携。guard 本体の設定（クールダウン等）は kanmon-guard の起動引数で決める
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GuardCfg {
+    /// npm・pip が guard を通る前提で見張る（迂回 G1・設定の改ざん G2）。`kanmonctl guard setup` の後に true にする
+    pub enabled: bool,
+    /// guard の判定を受けるソケット。空文字で無効
+    pub socket: String,
+    /// guard を動かすユーザー（このユーザーと root からだけ受ける）
+    pub user: String,
+    /// 追加で受ける uid（テスト・独自の運用）
+    pub allowed_uids: Vec<u32>,
+    /// guard の待ち受けポート（判定の送信元ポートから、頼んだプロセスを引くため）
+    pub port: u16,
+}
+
+impl Default for GuardCfg {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            socket: if cfg!(target_os = "macos") {
+                "/var/run/kanmond.guard.sock".into()
+            } else {
+                "/run/kanmon/guard.sock".into()
+            },
+            user: if cfg!(target_os = "macos") { "_kanmonguard".into() } else { "kanmon-guard".into() },
+            allowed_uids: vec![],
+            port: 18873,
+        }
+    }
 }
 
 /// 宛先の AS の照合。iptoasn.com のデータを kanmon-data の CI が週 1 回取って縮めたもの（KASN1）を使う。
@@ -495,6 +529,7 @@ impl Default for Config {
             profile: ProfileCfg::default(),
             asn: AsnCfg::default(),
             mal: MalCfg::default(),
+            guard: GuardCfg::default(),
         }
     }
 }

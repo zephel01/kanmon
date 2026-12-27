@@ -96,6 +96,14 @@ pub struct Monitor {
     /// 「いつもの形」に記録済みの項目（DB に何度も書かないため）
     profile_seen: HashSet<String>,
     last_site_check: Instant,
+    /// kanmon guard からの判定（v0.5.10）
+    guard_rx: Option<Receiver<kanmon_core::guard::GuardMsg>>,
+    /// 頼んだプロセスをまだ引けていない判定（次の走査でもう一度探す。回数つき）
+    guard_pending: Vec<(kanmon_core::guard::GuardMsg, Instant)>,
+    /// guard へつないだ接続の送信元ポート → プロセス（走査で見えたもの。短い接続でも引けるよう 30 秒覚える）
+    guard_ports: HashMap<u16, (ev::Process, Instant)>,
+    /// guard の専用ユーザーの uid（kanmon guard 自身の接続を見分けるため）
+    guard_uid: Option<u32>,
     pub print: bool,
 }
 
@@ -212,6 +220,30 @@ impl Monitor {
                 Err(e) => logln!("状態ソケットを開けません（監視は継続）: {e:#}"),
             }
         }
+        let guard_rx = if cfg.guard.socket.is_empty() {
+            None
+        } else {
+            let mut list = cfg.guard.allowed_uids.clone();
+            match crate::guardlink::uid_of(&cfg.guard.user) {
+                Some(u) => list.push(u),
+                None => logln!("guard のユーザー {} がいません（root からの判定だけを受けます）", cfg.guard.user),
+            }
+            let (tx, rx) = std::sync::mpsc::sync_channel(10_000);
+            match crate::guardlink::serve(Path::new(&cfg.guard.socket), list, tx) {
+                Ok(p) => {
+                    logln!(
+                        "guard のソケット {}（見張り {}）",
+                        p.display(),
+                        if cfg.guard.enabled { "有効" } else { "無効" }
+                    );
+                    Some(rx)
+                }
+                Err(e) => {
+                    logln!("guard のソケットを開けません（監視は継続）: {e:#}");
+                    None
+                }
+            }
+        };
         let notifier = Notifier::new(&cfg.notify, Some(shared.clone()));
         let rules_mtime = std::fs::metadata(&cfg.rules_file).and_then(|m| m.modified()).ok();
         let obs_rx = if cfg.dns.enabled {
@@ -295,6 +327,10 @@ impl Monitor {
             persist_sites: vec![],
             last_site_check: Instant::now(),
             profile_seen: HashSet::new(),
+            guard_rx,
+            guard_pending: vec![],
+            guard_ports: HashMap::new(),
+            guard_uid: crate::guardlink::uid_of(&cfg.guard.user),
             print: false,
             cfg,
         })
@@ -323,7 +359,89 @@ impl Monitor {
                 logln!("tick エラー: {e:#}");
             }
             self.housekeeping();
-            std::thread::sleep(Duration::from_millis(self.cfg.interval_ms));
+            self.wait_tick();
+        }
+    }
+
+    /// 次の走査まで待つ。待つ間に kanmon guard の判定が届いたら、すぐに頼んだプロセスを探す
+    /// （npm は 1 秒足らずで終わるので、次の走査を待つと接続もプロセスも消えている）
+    fn wait_tick(&mut self) {
+        let deadline = Instant::now() + Duration::from_millis(self.cfg.interval_ms);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            let got = self.guard_rx.as_ref().map(|rx| rx.recv_timeout(left));
+            match got {
+                Some(Ok(m)) => self.guard_fast(m),
+                Some(Err(std::sync::mpsc::RecvTimeoutError::Timeout)) => return,
+                _ => {
+                    std::thread::sleep(left);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// 届いた判定の送信元ポートを、その場で接続の一覧から探し、プロセスの情報を取っておく
+    fn guard_fast(&mut self, m: kanmon_core::guard::GuardMsg) {
+        use kanmon_core::guard::GuardMsg;
+        let port = match &m {
+            GuardMsg::Client { client_port, .. } => Some(*client_port),
+            GuardMsg::Decision { client_port, .. } => *client_port,
+            GuardMsg::Pause { .. } => None,
+        };
+        if let Some(port) = port {
+            if !self.guard_ports.contains_key(&port) && !self.guard_quick(port) {
+                if let Ok(socks) = self.collector.snapshot() {
+                    self.remember_guard_clients(&socks);
+                }
+            }
+        }
+        // 接続の知らせはプロセスを探すためだけのもの（イベントにはしない）
+        if !matches!(m, GuardMsg::Client { .. }) {
+            self.guard_pending.push((m, Instant::now()));
+        }
+    }
+
+    /// macOS：netstat で送信元ポートのプロセスをすぐに探す（lsof の一覧は 0.3 秒ほどかかり、npm が先に終わる）。
+    /// 見つけて覚えたら true。Linux は接続の一覧（/proc）が速いので使わない
+    fn guard_quick(&mut self, port: u16) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(pid) = crate::sockets::loopback_client_pid(port, self.cfg.guard.port) {
+                if pid != self.self_pid {
+                    if let Ok(Some((p, _))) = self.process_info(pid, None, Utc::now().timestamp()) {
+                        self.guard_ports.insert(port, (p, Instant::now()));
+                        return true;
+                    }
+                }
+            }
+        }
+        let _ = port;
+        false
+    }
+
+    /// guard へつないだ接続の送信元ポート → プロセスを覚える（プロセスが判定の届く前に終わることがあるので、
+    /// 見えたときに情報を取っておく。30 秒で忘れる）
+    fn remember_guard_clients(&mut self, socks: &[Sock]) {
+        let gp = self.cfg.guard.port;
+        let now = Instant::now();
+        let now_s = Utc::now().timestamp();
+        for s in socks {
+            if let (crate::sockets::Proto::Tcp, Some(r), Some(pid)) = (s.proto, s.remote, s.pid) {
+                if r.port() == gp && r.ip().is_loopback() && s.local.ip().is_loopback() && pid != self.self_pid {
+                    let fresh = self.guard_ports.get(&s.local.port()).is_some_and(|(p, _)| p.pid == Some(pid));
+                    if fresh {
+                        if let Some(x) = self.guard_ports.get_mut(&s.local.port()) {
+                            x.1 = now;
+                        }
+                    } else if let Ok(Some((p, _))) = self.process_info(pid, s.uid, now_s) {
+                        self.guard_ports.insert(s.local.port(), (p, now));
+                    }
+                }
+            }
         }
     }
 
@@ -350,6 +468,7 @@ impl Monitor {
                 crate::logln!("送信量の集計エラー: {e:#}");
             }
         }
+        self.drain_guard(&socks);
         let alive: HashSet<u32> = socks.iter().filter_map(|s| s.pid).collect();
         self.procs.retain_alive(&alive);
         self.prev = cur;
@@ -605,6 +724,7 @@ impl Monitor {
         };
         e.kanmon.mode = if learning { "learning".into() } else { self.cfg.mode.clone() };
         e.kanmon.learning = learning;
+        e.kanmon.guard_active = self.cfg.guard.enabled;
         // 宛先の名前（DNS 応答・SNI から）
         if let (Some(r), Some(d)) = (s.remote, e.destination.as_mut()) {
             if let Some(n) = self.names.lookup(Some(s.local), r, now_s) {
@@ -648,6 +768,17 @@ impl Monitor {
         }
         let dest_key = netclass::dest_key(None, remote_ip.as_ref());
         e.kanmon.dest_key = dest_key.clone();
+        // kanmon guard 自身（決まった場所の guard を専用ユーザーで動かしたもの）の、上流への接続（443）と、
+        // 127.0.0.1 の待ち受け（[guard] port）
+        let guard_net = match kind {
+            "connect" => s.remote.is_some_and(|r| r.port() == 443),
+            "listen" => s.local.ip().is_loopback() && s.local.port() == self.cfg.guard.port,
+            _ => false,
+        };
+        e.kanmon.own_guard = guard_net
+            && self.guard_uid.is_some()
+            && e.process.uid == self.guard_uid
+            && e.process.executable.as_deref().is_some_and(crate::identity::is_own_guard_binary);
         match kind {
             "connect" => {
                 if let Some(dk) = &dest_key {
@@ -1429,6 +1560,7 @@ impl Monitor {
         };
         e.kanmon.mode = if learning { "learning".into() } else { self.cfg.mode.clone() };
         e.kanmon.learning = learning;
+        e.kanmon.guard_active = self.cfg.guard.enabled;
         e.kanmon.persist = Some(ev::PersistFacts {
             kind: c.item.kind.clone(),
             change: c.change.clone(),
@@ -1450,6 +1582,116 @@ impl Monitor {
             Message { level: out.level, title, body, dedup_key: format!("persist|{}|{}", c.change, c.item.key()) },
             min,
         );
+        Ok(())
+    }
+
+    /// kanmon guard からの判定を取り込む。送信元ポートから、頼んだプロセス（npm・pip）を引く。
+    /// 接続が走査の後にできたときは見つからないので、最大 3 秒は次の走査を待ち、引けなくても記録する
+    fn drain_guard(&mut self, socks: &[Sock]) {
+        if self.guard_rx.is_none() {
+            return;
+        }
+        let now = Instant::now();
+        self.remember_guard_clients(socks);
+        self.guard_ports.retain(|_, (_, t)| t.elapsed() < Duration::from_secs(30));
+        let mut msgs = std::mem::take(&mut self.guard_pending);
+        if let Some(rx) = &self.guard_rx {
+            while let Ok(m) = rx.try_recv() {
+                if !matches!(m, kanmon_core::guard::GuardMsg::Client { .. }) {
+                    msgs.push((m, now));
+                }
+                if msgs.len() >= 1000 {
+                    break;
+                }
+            }
+        }
+        for (m, since) in msgs {
+            let port = match &m {
+                kanmon_core::guard::GuardMsg::Decision { client_port, .. } => *client_port,
+                _ => None,
+            };
+            let pid = port.and_then(|p| self.guard_ports.get(&p).map(|x| x.0.clone()));
+            if port.is_some() && pid.is_none() && since.elapsed() < Duration::from_secs(3) {
+                self.guard_pending.push((m, since));
+                continue;
+            }
+            if let Err(e) = self.emit_guard(m, pid) {
+                crate::logln!("guard のイベントを保存できません: {e:#}");
+            }
+        }
+    }
+
+    fn emit_guard(&mut self, m: kanmon_core::guard::GuardMsg, client: Option<ev::Process>) -> Result<()> {
+        use kanmon_core::guard::GuardMsg;
+        let now = Utc::now().timestamp();
+        let learning = self.learning();
+        let (kind, action, package, facts) = match m {
+            GuardMsg::Pause { until, .. } => (
+                "guard",
+                "guard_pause".to_string(),
+                None,
+                ev::GuardFacts {
+                    decision: "pause".into(),
+                    reason: "paused".into(),
+                    paused_until: Some(until),
+                    ..Default::default()
+                },
+            ),
+            // 接続の知らせは drain_guard・guard_fast で取り除いてある
+            GuardMsg::Client { .. } => return Ok(()),
+            GuardMsg::Decision { eco, name, version, block, reason, id, detail, what, .. } => {
+                // block：止めた。filter：パッケージ情報から悪性の版だけを外した（入れる処理は続く）。allow：通した
+                let decision = match (block, reason.as_str()) {
+                    (true, _) => "block",
+                    (false, "malicious") => "filter",
+                    _ => "allow",
+                };
+                (
+                    "package",
+                    format!("package_{decision}"),
+                    Some(ev::PackageField { name, version, type_: eco.as_str().into() }),
+                    ev::GuardFacts { decision: decision.into(), reason, id, detail, what, paused_until: None },
+                )
+            }
+        };
+        let mut e = Event {
+            timestamp: Local::now().to_rfc3339_opts(SecondsFormat::Millis, false),
+            event: ev::EventMeta {
+                id: self.next_id(),
+                kind: if facts.decision == "allow" { "event" } else { "alert" }.into(),
+                action,
+                outcome: (facts.decision == "block").then(|| "failure".to_string()),
+            },
+            host: ev::Host { name: self.host.clone(), os: self.os.into() },
+            network: ev::Network { kind: kind.into(), direction: "none".into(), transport: "http".into(), scope: None },
+            package,
+            ..Default::default()
+        };
+        e.kanmon.mode = if learning { "learning".into() } else { self.cfg.mode.clone() };
+        e.kanmon.learning = learning;
+        e.kanmon.guard_active = self.cfg.guard.enabled;
+        if let Some(p) = client {
+            e.process = p;
+        }
+        let dedup = format!(
+            "guard|{}|{}|{}|{}",
+            facts.decision,
+            facts.reason,
+            e.package.as_ref().map(|p| p.name.as_str()).unwrap_or(""),
+            e.package.as_ref().and_then(|p| p.version.as_deref()).unwrap_or("")
+        );
+        e.kanmon.guard = Some(facts);
+        let mut v = serde_json::to_value(&e)?;
+        let out = scoring::apply(&mut v, &self.dets, &self.rules, &self.cfg.thresholds);
+        self.store.insert_event(&v, now)?;
+        self.jsonl_write(&v)?;
+        if self.print {
+            println!("{}", serde_json::to_string(&v)?);
+        }
+        let (title, body) = kanmon_core::format::alert_text(&v);
+        self.record_alert(&v, out.level, out.score, kind, &title, &body);
+        let min = self.min_notify_level();
+        self.notifier.send(Message { level: out.level, title, body, dedup_key: dedup }, min);
         Ok(())
     }
 

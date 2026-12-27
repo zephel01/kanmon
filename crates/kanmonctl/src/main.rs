@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+mod guardcmd;
 mod inspect;
 mod malcmd;
 mod web;
@@ -43,6 +44,43 @@ enum MalCmd {
         file: Option<PathBuf>,
         #[arg(long)]
         pubkey: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum GuardCmd {
+    /// 自分の ~/.npmrc と pip.conf を kanmon guard に向ける（前のファイルは控えを取る。sudo なしで）
+    Setup {
+        #[arg(long, default_value_t = guardcmd::DEFAULT_PORT)]
+        port: u16,
+        /// npm だけ
+        #[arg(long, conflicts_with = "pip_only")]
+        npm_only: bool,
+        /// pip だけ
+        #[arg(long)]
+        pip_only: bool,
+        /// 書き換えずに、書き換えた後の中身を表示する
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// guard に向けた行を外し、前の値に戻す
+    Remove,
+    /// guard の状態（一覧・クールダウン・素通し）と、自分の設定
+    Status {
+        #[arg(long, default_value_t = guardcmd::DEFAULT_PORT)]
+        port: u16,
+    },
+    /// 一時的な素通し（sudo。最長 60 分。公開直後の版・確かめられないものも通す。悪性の一覧とハッシュは見続ける）
+    Pause {
+        /// 期間（15m・1h・90s）
+        duration: String,
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    /// 素通しを終える（sudo）
+    Resume {
+        #[arg(long)]
+        file: Option<PathBuf>,
     },
 }
 
@@ -176,6 +214,11 @@ enum Cmd {
     Mal {
         #[command(subcommand)]
         cmd: MalCmd,
+    },
+    /// kanmon guard（手元のレジストリの代理。npm・pip を入れる前に止める）の設定と状態
+    Guard {
+        #[command(subcommand)]
+        cmd: GuardCmd,
     },
     /// 脅威の履歴とプロセスのつながりをブラウザで見る（127.0.0.1 だけで待ち受ける。読み取り専用）
     Web {
@@ -549,6 +592,24 @@ fn main() -> Result<()> {
                     malcmd::run_check(&targets, file.as_deref(), pubkey.as_deref())
                 }
                 MalCmd::Status { file, pubkey } => malcmd::run_status(file.as_deref(), pubkey.as_deref()),
+            };
+            match code {
+                Ok(c) => std::process::exit(c),
+                Err(e) => {
+                    eprintln!("エラー: {e:#}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Cmd::Guard { cmd } => {
+            let code = match cmd {
+                GuardCmd::Setup { port, npm_only, pip_only, dry_run } => {
+                    guardcmd::run_setup(port, !pip_only, !npm_only, dry_run)
+                }
+                GuardCmd::Remove => guardcmd::run_remove(),
+                GuardCmd::Status { port } => guardcmd::run_status(port),
+                GuardCmd::Pause { duration, file } => guardcmd::run_pause(&duration, file.as_deref()),
+                GuardCmd::Resume { file } => guardcmd::run_resume(file.as_deref()),
             };
             match code {
                 Ok(c) => std::process::exit(c),

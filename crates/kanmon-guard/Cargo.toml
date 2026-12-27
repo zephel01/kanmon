@@ -1,0 +1,22 @@
+[package]
+name = "kanmon-guard"
+description = "kanmon guard：手元のレジストリの代理（npm・PyPI）。既知の悪性パッケージと公開直後の版を入れる前に止める"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+kanmon-core = { path = "../kanmon-core", default-features = false }
+kanmon-net = { path = "../kanmon-net" }
+anyhow.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+chrono.workspace = true
+libc.workspace = true
+# 127.0.0.1 だけで待ち受ける小さな HTTP サーバー
+tiny_http = "0.12"
+
+[dev-dependencies]
+sha2.workspace = true
+base64.workspace = true

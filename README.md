@@ -40,6 +40,7 @@ kanmon は端末から出入りする通信を 1 本ずつ調べて、次の 2 �
 - 📈 **いつもの形との違い**：プロセスごとに「いつも使う宛先・時間帯・起動する子・送信量」を覚え、形が安定しているのに違う動きをしたときに点数を付けます。毎日新しい宛先へ行くブラウザなどは対象にしないので、「初めての宛先」だけで判定するより誤検知が少なくなります
 - 🛰️ **宛先の回線の種類**：宛先の AS を手元のデータで引き、クラウド・CDN・住宅用回線を見分けます。ブラウザ以外が住宅用回線（踏み台にされた PC など）へ直接つなぐ、名前を引かずに IP へ直結する、いつもと違う AS へつなぐ、といった形に点数を付けます。国は記録するだけで判定には使いません。データは週 1 回、[kanmon-data](https://github.com/zephel01/kanmon-data) から取ります（元データは iptoasn.com）
 - ☠️ **既知の悪性パッケージとの照合**：OpenSSF Malicious Packages（npm・PyPI）の一覧を毎日 kanmon-data から取り、署名を確かめて手元に置きます。`kanmonctl inspect` は一覧に載る版を取得もダウンロードもせずに critical にし、`kanmonctl mal check` で照合だけもできます。パッケージの名前を外に送りません
+- 🚧 **入れる前に止める（kanmon guard）**：手元で動くレジストリの代理（127.0.0.1 だけ）に npm・pip を向けると、既知の悪性パッケージと公開直後（既定 3 日）の版を、入れる前に止めます。確かめられないときも止めます。TLS は開かず、独自の証明書もシステム拡張も入れません。判定は手元で行い、誰が頼んだか（Claude Code・Codex の配下の npm 等）まで記録します。guard を通らずにレジストリへ直接つないだら知らせます
 - 🔬 **パッケージの更新の検査**：`kanmonctl inspect pypi:名前==版` で、前の版からの差分に盗む処理によく出る形（`.pth`・導入時のスクリプト・環境変数の収集・認証ファイル・隠した URL・ブロックチェーンの RPC 等）がないかを調べます。コードは実行も展開もしません
 - 📦 **送信量の検知**：送った量を、開いているファイル（`.env`・`.git` の中身・GGUF 等）と宛先と合わせて判定します。モデルのアップロードのような正当な大量送信と、持ち出しを分けます
 - 🛡️ **脅威インテル**：Feodo Tracker・Spamhaus DROP・ローカルの拒否リストと照合します
@@ -133,12 +134,16 @@ flowchart LR
   MP --> MS[("一覧<br/>手元に保存")]
   MS --> IN
   MS --> MC
+  PM["npm・pip"] --> GD["kanmon guard<br/>レジストリの代理<br/>127.0.0.1 だけ・専用ユーザー"]
+  MS --> GD
+  GD -- "判定と送信元ポート" --> F
   D --> IN
   M --> WB
 ```
 - kanmond は外のデータを https で取り、署名や SHA-256 を確かめてから使います。パッケージの名前や通信の記録を外に送ることはありません
 - `kanmonctl inspect` は kanmond とは別に動き、PyPI・npm から取った差分を同じ検知ルールの書き方（`70-inspect.yaml`）で調べます。既知の悪性パッケージの一覧に載る版は、取得もダウンロードもせずに critical にします
 - `kanmonctl web` は状態ソケットから履歴を受け取り、ブラウザに出します（読み取り専用）
+- kanmon guard は kanmond とは別のプロセスで、権限なしの専用ユーザーで動きます。判定は kanmond に送り、kanmond が送信元ポートから頼んだプロセスと親子を引きます
 
 ## 検知ルールの例
 ```yaml
@@ -176,6 +181,15 @@ kanmonctl mal status                             # 件数・作成日時・署�
 ```
 指定した版と 1 つ前の版をレジストリ（PyPI・npm）から取り、ハッシュを照合してから、増えた部分だけを読みます。終了コードは warn で 2、critical で 3 なので、CI や更新の前の確認に使えます。一覧は kanmond が毎日取り、署名を確かめてから置きます（[docs/mal-data.md](docs/mal-data.md)）。1 つの特徴だけでは点数は低く、「勝手に動く仕掛け＋外への送り先」のような組み合わせで重くなります。詳しくは [docs/inspect.md](docs/inspect.md)。
 
+## npm・pip を入れる前に止める（kanmon guard）
+```bash
+kanmonctl guard setup            # 自分の ~/.npmrc と pip.conf を guard（127.0.0.1:18873）に向ける。sudo なしで
+kanmonctl guard status           # 動いているか、一覧の件数、自分の設定
+sudo kanmonctl guard pause 15m   # 急ぐときの一時的な素通し（最長 60 分。悪性の一覧とハッシュは見続ける）
+kanmonctl guard remove           # 前の値に戻す
+```
+guard はパッケージ情報から止める版を消し、`latest` を残った版に付け替えます。ロックファイルで版が固定されていても、tarball・配布ファイルを渡す前にもう一度判定し、レジストリの記録したハッシュと照合します。ロックファイルの取得先は `registry.npmjs.org` のまま残ります。止めたもの（G3・G3m）、悪性の版を外したもの（G5）、素通し（G4）は通知と履歴に出ます。kanmond の設定で `[guard] enabled = true` にすると、guard を通らずにレジストリへ直接つないだとき（G1）と、取得先の設定が変わったとき（G2）も知らせます。uv は v0.5.10 では対象外です。詳しくは [docs/guard.md](docs/guard.md)。
+
 ## ブラウザで履歴を見る
 ```bash
 kanmonctl web            # ブラウザが開きます。Ctrl-C で終わります（sudo は不要）
@@ -204,6 +218,7 @@ sudo kanmonctl export --hours 24 > shared.jsonl  # 伏せたログ。--domains m
 | [docs/detections.md](docs/detections.md) | 検知ルールの書き方、フィールド一覧、同梱ルール |
 | [docs/configuration.md](docs/configuration.md) | 設定、CLI、許可/拒否ルール、保存先 |
 | [docs/inspect.md](docs/inspect.md) | パッケージの更新の検査（`kanmonctl inspect`）の仕組み・特徴・点数、既知の悪性パッケージとの照合 |
+| [docs/guard.md](docs/guard.md) | kanmon guard（npm・pip を入れる前に止める）の使い方・仕組み・対象外 |
 | [docs/mal-data.md](docs/mal-data.md) | 既知の悪性パッケージの一覧の作り方・配り方・署名の鍵 |
 | [docs/design-v1.md](docs/design-v1.md) | 設計書（脅威モデル・アーキテクチャ・ロードマップ） |
 | [CHANGELOG.md](CHANGELOG.md) | 変更履歴 |
@@ -217,7 +232,8 @@ sudo kanmonctl export --hours 24 > shared.jsonl  # 伏せたログ。--domains m
 - [x] 送信量の急増検知（V ルール）、宛先の AS と回線の種類
 - [x] ブラウザの履歴ビューア（履歴・プロセスのつながり）
 - [x] 既知の悪性パッケージ（OpenSSF）との手元での照合
-- [ ] kanmon guard：手元のレジストリの代理（npm・pip）で、悪性・公開直後の版を入れる前に止める
+- [x] kanmon guard：手元のレジストリの代理（npm・pip）で、悪性・公開直後の版を入れる前に止める
+- [ ] ローカル LLM のモデルの検査（新しい GGUF・テンプレートを hf-model-audit で調べ、通信と結び付ける）
 - [ ] ロックファイルの検査（package-lock・pnpm-lock・uv.lock）
 - [ ] 新規登録ドメイン（NRD）フィード、syslog / SIEM 連携
 

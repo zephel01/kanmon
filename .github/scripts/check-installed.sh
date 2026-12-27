@@ -20,6 +20,11 @@ fi
 # 起動できる（共有ライブラリ・glibc の版が足りる）
 kanmond --version
 kanmonctl --version
+kanmon-guard --version
+# kanmon guard の専用ユーザーとユニット（v0.5.10）
+id kanmon-guard
+grep -q "^User=kanmon-guard" "$(dirname "$unit")/kanmon-guard.service"
+grep -q "^CacheDirectory=kanmon$" "$unit"
 ldd /usr/sbin/kanmond | grep -E "pcap|not found"
 if ldd /usr/sbin/kanmond | grep -q "not found"; then echo "足りないライブラリがある" >&2; exit 1; fi
 test -f /etc/kanmon/kanmon.toml
@@ -37,4 +42,5 @@ else
 fi
 grep -q "# local edit" /etc/kanmon/kanmon.toml* 2>/dev/null || ls /etc/kanmon/
 test ! -e /usr/sbin/kanmond
+test ! -e /usr/sbin/kanmon-guard
 echo "OK: $kind"

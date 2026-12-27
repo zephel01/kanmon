@@ -3,12 +3,15 @@
 # 宛先は文書用 IP（RFC 5737：198.51.100.0/24, 203.0.113.0/24）とローカルのみ。
 # 実在のマルウェアや第三者のサーバーは使わない。
 #
-# usage: sudo tests/harness/run_linux.sh [kanmond のパス] [kanmonctl のパス]
+# usage: sudo tests/harness/run_linux.sh [kanmond のパス] [kanmonctl のパス] [kanmon-guard のパス]
+# ケース Y（kanmon guard）だけは公開レジストリ（registry.npmjs.org）に届く環境で動かす（届かなければ飛ばす）。
+# 悪性の一覧はテスト用に作ったもの（普通の公開パッケージ is-number 7.0.0 を載せるだけ）で、悪性のコードは使わない
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 KANMOND=${1:-$ROOT/target/release/kanmond}
 KANMONCTL=${2:-$ROOT/target/release/kanmonctl}
+KGUARD=${3:-$ROOT/target/release/kanmon-guard}
 W=$(mktemp -d /tmp/kanmon-harness.XXXXXX)
 chmod 755 "$W"
 echo "work: $W"
@@ -65,6 +68,11 @@ interval_s = 1
 window_s = 60
 min_report_kb = 512
 report_every_min = 1
+[guard]
+# ケース Y：kanmon guard を nobody で動かし、その判定を受ける
+enabled = true
+socket = "$W/guard.sock"
+user = "nobody"
 [asn]
 # 文書用の AS データ（203.0.113.200〜209 を住宅用の AS として載せたテスト用。取得はしない）
 file = "$ROOT/tests/fixtures/asn-doc.kasn.gz"
@@ -101,7 +109,7 @@ PY
 "$KANMOND" --config "$W/etc/kanmon.toml" 2> "$W/kanmond.log" &
 D=$!
 cleanup() {
-  kill $D $NTFY 2>/dev/null || true
+  kill $D $NTFY ${GP:-} 2>/dev/null || true
   # ケース X が途中で止まったときに、入れた kanmonctl を残さない
   if [ "${X_INSTALLED:-0}" = 1 ]; then rm -f /usr/local/bin/kanmonctl; fi
 }
@@ -309,6 +317,68 @@ else
   echo "（/usr/local/bin/kanmonctl が既にあるので X は飛ばす）"
 fi
 
+echo "[Y] kanmon guard：guard 経由の npm は通り、テスト用の悪性一覧に載せた版は止まる（G3・G3m）。直接取ると G1、素通しで G4"
+if command -v npm >/dev/null && command -v minisign >/dev/null && [ -x "$KGUARD" ] \
+   && curl -sf -m 10 -o /dev/null https://registry.npmjs.org/-/ping; then
+  G="$W/guard"; mkdir -p "$G" "$W/y1" "$W/y2"
+  # テスト用の悪性一覧：普通の公開パッケージ is-number の 7.0.0 だけを載せる（悪性のコードは使わない）
+  printf 'KMAL1\t%s\t1\nnpm\tis-number\tMAL-TEST-0001\tv=7.0.0\n' "$(date +%s)" | gzip -n > "$G/mal.kmal.gz"
+  minisign -G -W -f -p "$G/test.pub" -s "$G/test.key" >/dev/null
+  minisign -S -s "$G/test.key" -m "$G/mal.kmal.gz" -x "$G/mal.kmal.gz.minisig" >/dev/null
+  PK=$(tail -n 1 "$G/test.pub")
+  # 社内の代理（TLS 検査）がある環境では、その証明書を nobody にも読めるように渡す
+  CA=""
+  for c in "${SSL_CERT_FILE:-}" "$HOME/.ccr/ca-bundle.crt"; do
+    if [ -n "$c" ] && [ -f "$c" ]; then cp "$c" "$G/ca.crt"; CA="$G/ca.crt"; break; fi
+  done
+  chmod -R a+rX "$G"
+  runuser -u nobody -- env ${CA:+SSL_CERT_FILE=$CA} "$KGUARD" --listen 127.0.0.1:18873 --mal-file "$G/mal.kmal.gz" \
+    --mal-pubkey "$PK" --events-socket "$W/guard.sock" --pause-file "$G/pause" --work-dir /tmp/kanmon-guard-harness \
+    2> "$W/guard.log" &
+  GP=$!; sleep 1
+  (cd "$W/y1" && npm init -y >/dev/null && npm install --no-audit --no-fund --cache "$W/y1/.cache" \
+     --registry http://127.0.0.1:18873/npm/ is-number@6.0.0 > "$W/y1.out" 2>&1 && echo ok > "$W/y-install-ok.txt") || true
+  grep -h '"resolved"' "$W/y1/package-lock.json" > "$W/y-resolved.txt" 2>/dev/null || true
+  # 止まる版の tarball を直接頼む（ロックファイルで版が固定されている場合と同じ道筋）。
+  # 頼んだプロセスを kanmond が引けるよう、応答の後も接続を少し保つ
+  python3 - > "$W/y-block.txt" <<'PY'
+import http.client, time
+c = http.client.HTTPConnection("127.0.0.1", 18873, timeout=30)
+c.request("GET", "/npm/is-number/-/is-number-7.0.0.tgz")
+r = c.getresponse(); print(r.status, r.read().decode(errors="replace")[:300]); time.sleep(1.5)
+PY
+  # guard を通らず直接取る（迂回、G1）：npm を名乗るスクリプトが、SNI registry.npmjs.org の TLS をローカルへ始める
+  # （外のレジストリにはつながない。宛先の名前は SNI から付く。ケース K と同じ作り）
+  cat > "$W/y2/npm" <<'SH'
+#!/bin/bash
+python3 - <<'PY'
+import socket, ssl, threading, time
+srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.6", 443)); srv.listen(2)
+held = []
+threading.Thread(target=lambda: held.append(srv.accept()[0]), daemon=True).start()
+s = socket.create_connection(("127.0.0.6", 443), 2); s.settimeout(1.5)
+try:
+    ssl.create_default_context().wrap_socket(s, server_hostname="registry.npmjs.org")
+except Exception:
+    pass
+time.sleep(1.0)
+PY
+SH
+  chmod +x "$W/y2/npm"; "$W/y2/npm"
+  # 一時的な素通し（root）。始まりは G4。素通し中も悪性の一覧の版は止まる
+  "$KANMONCTL" guard pause 5m --file "$G/pause" > "$W/y-pause.txt" 2>&1 || true
+  chmod 0644 "$G/pause" 2>/dev/null || true
+  curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18873/npm/is-number/-/is-number-7.0.0.tgz > "$W/y-paused-block.txt"
+  "$KANMONCTL" guard resume --file "$G/pause" >/dev/null 2>&1 || true
+  "$KANMONCTL" guard status --port 18873 > "$W/y-status.txt" 2>&1 || true
+  sleep 1.5
+  kill $GP 2>/dev/null; wait $GP 2>/dev/null || true
+  echo ran > "$W/y-ran.txt"
+else
+  echo "  （npm・minisign・kanmon-guard が無いか、registry.npmjs.org に届かないので Y は飛ばす）"
+fi
+
 kill $D; wait $D 2>/dev/null || true
 sleep 0.5
 
@@ -485,6 +555,30 @@ if os.path.exists(wd("x-ran.txt")):
     xw = [e for e in find(lambda e: e["network"]["kind"] == "listen") if e.get("source", {}).get("port") == 18096]
     check("X: 決まった場所以外の kanmonctl の待受は own_viewer でなく S2 が付く",
           bool(xw) and not xw[0]["kanmon"].get("own_viewer") and "S2" in sig(xw[0]))
+if os.path.exists(wd("y-ran.txt")):
+    check("Y: guard 経由の npm install is-number@6.0.0 が通り、ロックファイルの取得先は registry.npmjs.org のまま",
+          os.path.exists(wd("y-install-ok.txt")) and "https://registry.npmjs.org/is-number/-/is-number-6.0.0.tgz" in open(wd("y-resolved.txt")).read())
+    ya = find(lambda e: e["network"]["kind"] == "package" and e.get("package", {}).get("version") == "6.0.0"
+              and e["kanmon"]["guard"]["decision"] == "allow")
+    yf = find(lambda e: e["network"]["kind"] == "package" and e["kanmon"]["guard"]["decision"] == "filter")
+    check("Y: パッケージ情報から一覧の版を外したことは G5（notice）。入れる処理は続く",
+          bool(yf) and "G5" in sig(yf[0]) and yf[0]["kanmon"]["level"] == "notice")
+    check("Y: 通した tarball は info の package イベント（npm を頼んだプロセスとして引ける）",
+          bool(ya) and ya[0]["kanmon"]["level"] == "info" and ya[0]["process"].get("name") == "node")
+    check("Y: 一覧に載せた版の tarball は 403", open(wd("y-block.txt")).read().startswith("403"))
+    yb = find(lambda e: e["network"]["kind"] == "package" and e["kanmon"]["guard"]["decision"] == "block"
+              and e["kanmon"]["guard"].get("what") == "tarball" and e["package"]["version"] == "7.0.0")
+    check("Y: 止めた判定に G3+G3m で critical、OSV の id、頼んだプロセス（python3）",
+          bool(yb) and {"G3", "G3m"} <= sig(yb[0]) and yb[0]["kanmon"]["level"] == "critical"
+          and yb[0]["kanmon"]["guard"].get("id") == "MAL-TEST-0001" and (yb[0]["process"].get("name") or "").startswith("python3"))
+    yg = find(lambda e: e["network"]["kind"] == "connect" and "G1" in sig(e))
+    check("Y: npm の配下から registry.npmjs.org へ直接つなぐと G1（guard の迂回）",
+          bool(yg) and yg[0].get("destination", {}).get("domain") == "registry.npmjs.org")
+    yp = find(lambda e: e["network"]["kind"] == "guard" and "G4" in sig(e))
+    check("Y: 一時的な素通しの始まりに G4。素通し中も一覧の版は 403",
+          bool(yp) and open(wd("y-paused-block.txt")).read().strip() == "403")
+    ys = open(wd("y-status.txt")).read()
+    check("Y: kanmonctl guard status が一覧の件数を出す", "悪性の一覧：1 件" in ys)
 print("RESULT:", "OK" if ok else "NG")
 sys.exit(0 if ok else 1)
 PY

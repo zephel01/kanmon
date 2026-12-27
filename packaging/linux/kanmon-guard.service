@@ -1,0 +1,35 @@
+[Unit]
+Description=kanmon guard (local npm / PyPI registry proxy that blocks known-malicious and brand-new packages)
+Documentation=file:///usr/share/doc/kanmon/README.md
+After=network-online.target kanmond.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 127.0.0.1:18873 だけで待ち受ける。悪性パッケージの一覧は kanmond が /var/cache/kanmon/mal に置いたものを読む
+ExecStart=/usr/sbin/kanmon-guard --work-dir /var/cache/kanmon-guard
+Restart=always
+RestartSec=2
+# 外から来るパッケージ情報を root に読ませないため、権限なしの専用ユーザーで動かす（導入時に作る）
+User=kanmon-guard
+Group=kanmon-guard
+CacheDirectory=kanmon-guard
+CacheDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

@@ -299,7 +299,7 @@ pub fn render(r: &Report, all: bool) -> String {
 /// サブコマンドの本体。終了コードを返す
 pub fn run(a: Args) -> Result<i32> {
     let now = a.as_of.unwrap_or_else(|| chrono::Utc::now().timestamp());
-    let f = fetch::HttpFetcher::new();
+    let f = fetch::http();
     let r = inspect(&a, &f, now)?;
     if a.json {
         println!("{}", serde_json::to_string_pretty(&to_json(&r))?);

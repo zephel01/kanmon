@@ -37,7 +37,7 @@ run() { # name setup expect_rc
   ( export STATE="$S" PATH="$T:$PATH"; . packaging/launchd-lib.sh
     launchd_stop system com.kanmon.kanmond && launchd_start system com.kanmon.kanmond /x.plist kanmond ) >"$S/out" 2>&1
   local rc=$?
-  if [ "$rc" = "$3" ]; then echo "PASS $1（rc=$rc）"; else echo "FAIL $1（rc=$rc、期待 $3）"; cat "$S/out"; ok=0; fi
+  if [ "$rc" = "$3" ]; then echo "PASS $1（rc=${rc}）"; else echo "FAIL $1（rc=${rc}、期待 $3）"; cat "$S/out"; ok=0; fi
 }
 run A_race 'touch "$S/loaded" "$S/race"' 0
 grep -q kickstart "$T/A_race/calls" && echo "PASS A_race: kickstart に切り替えた" || { echo "FAIL A_race: kickstart していない"; ok=0; }

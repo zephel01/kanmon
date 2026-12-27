@@ -316,6 +316,29 @@ pub fn is_own_viewer_binary(exe: &str) -> bool {
     }
 }
 
+/// kanmon guard（v0.5.10）として扱う場所（導入スクリプトと deb/rpm が入れる所）
+pub const OWN_GUARD_PATHS: [&str; 2] = ["/usr/local/sbin/kanmon-guard", "/usr/sbin/kanmon-guard"];
+
+/// 決まった場所の kanmon-guard で、ファイルも置き場所も root だけが書き換えられるか（v0.5.10）
+pub fn is_own_guard_binary(exe: &str) -> bool {
+    if !OWN_GUARD_PATHS.contains(&exe) {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let path = std::path::Path::new(exe);
+        let (Ok(f), Some(Ok(d))) = (std::fs::symlink_metadata(path), path.parent().map(std::fs::metadata)) else {
+            return false;
+        };
+        f.file_type().is_file() && root_only_writable(f.uid(), f.mode()) && root_only_writable(d.uid(), d.mode())
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
 /// 持ち主が root で、グループとその他に書き込みが無い
 pub fn root_only_writable(uid: u32, mode: u32) -> bool {
     uid == 0 && mode & 0o022 == 0

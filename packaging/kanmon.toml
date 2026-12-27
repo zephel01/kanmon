@@ -159,3 +159,10 @@ refresh_hours = 24
 # dir = "/var/cache/kanmon/mal"
 # 署名の公開鍵（minisign、base64）。社内ミラー等で自分の鍵で署名するときだけ書く
 # pubkey = "RW…"
+
+# kanmon guard（手元のレジストリの代理、v0.5.10）との連携。guard 本体の設定（クールダウン等）は起動引数で決める（docs/guard.md）
+[guard]
+# npm・pip が guard を通る前提で見張る（直接つないだら G1、取得先の設定が変わったら G2）。kanmonctl guard setup の後に true にする
+enabled = false
+# guard の判定を受けるソケット。空文字で無効
+# socket = "/run/kanmon/guard.sock"

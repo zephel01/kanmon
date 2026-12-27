@@ -1,0 +1,721 @@
+//! 要求の振り分けと判定。HTTP サーバー（tiny_http）とは切り離し、テストでは偽の取得口で回す。
+//!
+//! 道筋：
+//! - `GET /npm/<名前>`：packument。上流から完全な情報を取り、止める版を消して返す（tarball の URL は書き換えない）
+//! - `GET /npm/<名前>/-/<ファイル>.tgz`：tarball。版を判定し直し、integrity と照合してから返す
+//! - `GET /npm/-/ping`、`POST /npm/-/npm/v1/security/…`（npm audit の問い合わせ）：そのまま中継
+//! - `GET /pypi/simple/<名前>/`：PEP 691 の JSON か PEP 503 の HTML。止めるファイルを消し、URL を代理に向け直す
+//! - `GET /pypi/files/<名前>/<sha256>/<ファイル名>`：索引と突き合わせて判定し、sha256 と照合してから返す
+//! - `GET /_kanmon/status`：状態（kanmonctl guard status 用）
+//!
+//! 確かめられないとき（一覧が無い・古い、上流に届かない、ハッシュが合わない）は止める。
+
+use crate::state::{Pause, State};
+use anyhow::Result;
+use kanmon_core::guard::{self, Digest, Policy, Reason, Verifier};
+use kanmon_core::mal::{normalize, Eco};
+use kanmon_net::Fetcher;
+use serde_json::{json, Value};
+use std::io::{Seek, Write};
+
+/// 応答の本文
+pub enum Body {
+    Bytes(Vec<u8>),
+    /// 確かめ終えた一時ファイル（読み始めの位置に戻してある）
+    File(std::fs::File),
+}
+
+/// kanmond へ送る判定
+#[derive(Debug, Clone, PartialEq)]
+pub struct Decision {
+    pub eco: Eco,
+    pub name: String,
+    pub version: Option<String>,
+    pub block: bool,
+    /// malicious / cooldown / no_time / malformed / unverifiable / hash_mismatch / all_removed / paused / ok
+    pub reason: String,
+    pub id: Option<String>,
+    pub detail: String,
+    /// tarball / file / meta
+    pub what: &'static str,
+}
+
+pub struct Reply {
+    pub status: u16,
+    pub ctype: &'static str,
+    pub body: Body,
+    pub decisions: Vec<Decision>,
+}
+
+impl Reply {
+    fn json(status: u16, v: &Value) -> Self {
+        Reply { status, ctype: "application/json", body: Body::Bytes(v.to_string().into_bytes()), decisions: vec![] }
+    }
+    fn error(status: u16, msg: &str) -> Self {
+        Self::json(status, &json!({"error": format!("kanmon guard: {msg}")}))
+    }
+    fn with(mut self, d: Decision) -> Self {
+        self.decisions.push(d);
+        self
+    }
+}
+
+/// 要求の中身（tiny_http から取り出したもの）
+pub struct Req<'a> {
+    pub method: &'a str,
+    /// パス（クエリは除く。%xx はそのまま）
+    pub path: &'a str,
+    pub host: &'a str,
+    pub accept: &'a str,
+    pub content_type: &'a str,
+    pub body: &'a [u8],
+}
+
+const NPM_UP: &str = "https://registry.npmjs.org";
+const PYPI_UP: &str = "https://pypi.org/simple";
+const PYPI_JSON: &str = "application/vnd.pypi.simple.v1+json";
+
+/// 外した版と理由を、応答の JSON に書き添える（`npm view <名前> _kanmonGuard` 等で理由が分かるように）。
+/// npm・pip は知らないキーを無視する。多すぎるときは新しい方から 50 件
+fn annotate(doc: &mut Value, key: &str, removed: &[(String, Reason)]) {
+    if removed.is_empty() {
+        return;
+    }
+    let m: serde_json::Map<String, Value> =
+        removed.iter().rev().take(50).map(|(v, r)| (v.clone(), Value::String(r.message()))).collect();
+    if let Some(o) = doc.as_object_mut() {
+        o.insert(key.into(), json!({ "removed": m }));
+    }
+}
+
+/// Host が 127.0.0.1・localhost・[::1] か（DNS の付け替えで外のページから使われないように）
+pub fn host_ok(host: &str) -> bool {
+    let h = host.rsplit_once(':').map(|(h, p)| if p.chars().all(|c| c.is_ascii_digit()) { h } else { host });
+    matches!(h.unwrap_or(host), "127.0.0.1" | "localhost" | "[::1]")
+}
+
+/// %xx を戻す（名前に使う分だけ。/ を表す %2f も戻す）
+fn unescape(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(h, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// 判定の条件と一覧。一覧が無い・古いときは理由を返す（止める）。
+/// 一時的な素通しの間は、クールダウンを外し、一覧が無い・古いときも手元にあるもの（無ければ空）で照合を続ける
+fn ready(st: &State) -> std::result::Result<(Policy, std::sync::Arc<kanmon_core::mal::MalDb>), String> {
+    let now = st.now();
+    let paused = st.paused().is_some();
+    let pol = Policy { cooldown_s: if paused { 0 } else { st.cfg.cooldown_s }, now };
+    let db = match st.mal() {
+        Some(db) if now - db.generated <= st.cfg.mal_max_age_s => db,
+        Some(db) if paused => db,
+        None if paused => std::sync::Arc::new(kanmon_core::mal::MalDb::default()),
+        Some(_) => return Err("悪性パッケージの一覧が古すぎます（kanmond の取得を確かめてください）".into()),
+        None => return Err("悪性パッケージの一覧がありません（kanmond の取得を確かめてください）".into()),
+    };
+    Ok((pol, db))
+}
+
+fn unverifiable(eco: Eco, name: &str, version: Option<&str>, what: &'static str, msg: &str) -> Reply {
+    Reply::error(503, msg).with(Decision {
+        eco,
+        name: name.into(),
+        version: version.map(str::to_string),
+        block: true,
+        reason: "unverifiable".into(),
+        id: None,
+        detail: msg.into(),
+        what,
+    })
+}
+
+fn blocked(eco: Eco, name: &str, version: Option<&str>, what: &'static str, r: &Reason) -> Reply {
+    Reply::error(
+        403,
+        &format!("{name}{} を止めました：{}", version.map(|v| format!(" {v}")).unwrap_or_default(), r.message()),
+    )
+    .with(Decision {
+        eco,
+        name: name.into(),
+        version: version.map(str::to_string),
+        block: true,
+        reason: r.code().into(),
+        id: match r {
+            Reason::Malicious(id) => Some(id.clone()),
+            _ => None,
+        },
+        detail: r.message(),
+        what,
+    })
+}
+
+pub fn handle(st: &State, f: &dyn Fetcher, r: &Req) -> Reply {
+    if !host_ok(r.host) {
+        return Reply::error(403, "127.0.0.1 以外の名前では受け付けません");
+    }
+    if r.path.contains("..") || r.path.len() > 2048 {
+        return Reply::error(400, "パスの形が正しくありません");
+    }
+    if r.path == "/_kanmon/status" {
+        return Reply::json(200, &st.status_json());
+    }
+    if let Some(rest) = r.path.strip_prefix("/npm/") {
+        return npm(st, f, r, rest);
+    }
+    if let Some(rest) = r.path.strip_prefix("/pypi/simple/") {
+        return pypi_index(st, f, r, rest.trim_end_matches('/'));
+    }
+    if let Some(rest) = r.path.strip_prefix("/pypi/files/") {
+        return pypi_file(st, f, rest);
+    }
+    Reply::error(404, "このパスは扱いません（/npm/ と /pypi/simple/ を使ってください）")
+}
+
+// ---------------------------------------------------------------- npm
+
+fn npm(st: &State, f: &dyn Fetcher, r: &Req, rest: &str) -> Reply {
+    if rest == "-/ping" || rest.starts_with("-/ping?") {
+        return Reply::json(200, &json!({}));
+    }
+    if let Some(sec) = rest.strip_prefix("-/npm/v1/security/") {
+        // npm audit の問い合わせ（入れているパッケージの名前と版の一覧）。判定には関わらないので中継する
+        if r.method != "POST" || !sec.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_')) {
+            return Reply::error(404, "扱わない問い合わせです");
+        }
+        return match f.post(&format!("{NPM_UP}/-/npm/v1/security/{sec}"), r.content_type, r.body, 16 << 20) {
+            Ok((code, b)) => Reply { status: code, ctype: "application/json", body: Body::Bytes(b), decisions: vec![] },
+            Err(e) => Reply::error(502, &format!("上流に届きません: {e}")),
+        };
+    }
+    if r.method != "GET" && r.method != "HEAD" {
+        return Reply::error(
+            405,
+            "読み取り（GET）だけを扱います。publish 等は registry.npmjs.org へ直接行ってください",
+        );
+    }
+    // `<名前>` か `<名前>/-/<ファイル>`。スコープ付きは `@s/p` と `@s%2fp` の両方が来る
+    let (raw_name, file) = match rest.split_once("/-/") {
+        Some((n, file)) => (n, Some(file)),
+        None => (rest, None),
+    };
+    let Some(name) = unescape(raw_name) else { return Reply::error(400, "名前の形が正しくありません") };
+    if !guard::valid_npm_name(&name) {
+        return Reply::error(400, "名前の形が正しくありません");
+    }
+    let (p, db) = match ready(st) {
+        Ok(x) => x,
+        Err(m) => return unverifiable(Eco::Npm, &name, None, if file.is_some() { "tarball" } else { "meta" }, &m),
+    };
+    let doc = match st.npm_doc(f, &name) {
+        Ok(Some(d)) => d,
+        Ok(None) => return Reply::error(404, "見つかりません"),
+        Err(e) => return unverifiable(Eco::Npm, &name, None, "meta", &format!("上流に届きません: {e:#}")),
+    };
+    match file {
+        None => npm_meta(&name, &doc, &db, &p),
+        Some(file) => npm_tarball(st, f, &name, file, &doc, &db, &p),
+    }
+}
+
+fn npm_meta(name: &str, doc: &Value, db: &kanmon_core::mal::MalDb, p: &Policy) -> Reply {
+    let mut d = doc.clone();
+    let res = match guard::filter_npm(&mut d, name, db, p) {
+        Ok(x) => x,
+        Err(e) => return unverifiable(Eco::Npm, name, None, "meta", &format!("パッケージ情報を読めません: {e}")),
+    };
+    let mut rep = if res.kept == 0 {
+        let why = res.removed.first().map(|(_, r)| r.message()).unwrap_or_else(|| "版がありません".into());
+        Reply::error(403, &format!("{name} の版はすべて止めています（{why}）")).with(all_removed(
+            Eco::Npm,
+            name,
+            &res.removed,
+        ))
+    } else {
+        annotate(&mut d, "_kanmonGuard", &res.removed);
+        let mut r = Reply::json(200, &d);
+        r.decisions = filtered(Eco::Npm, name, &res.removed, "パッケージ情報");
+        r
+    };
+    rep.decisions.truncate(20);
+    rep
+}
+
+/// 全版を外したときの判定（すべて悪性なら reason は malicious）
+fn all_removed(eco: Eco, name: &str, removed: &[(String, Reason)]) -> Decision {
+    let mal = removed.iter().find_map(|(_, r)| match r {
+        Reason::Malicious(id) => Some(id.clone()),
+        _ => None,
+    });
+    let all_mal = !removed.is_empty() && removed.iter().all(|(_, r)| matches!(r, Reason::Malicious(_)));
+    Decision {
+        eco,
+        name: name.into(),
+        version: None,
+        block: true,
+        reason: if all_mal { "malicious" } else { "all_removed" }.into(),
+        id: if all_mal { mal } else { None },
+        detail: removed.first().map(|(_, r)| r.message()).unwrap_or_default(),
+        what: "meta",
+    }
+}
+
+/// 一部の版を外したとき：悪性の版を外したことだけを知らせる（入れる処理は続くので block ではない。
+/// kanmond は filter として扱う）。クールダウンで外したものは日常なので知らせない
+fn filtered(eco: Eco, name: &str, removed: &[(String, Reason)], place: &str) -> Vec<Decision> {
+    removed
+        .iter()
+        .filter_map(|(v, r)| match r {
+            Reason::Malicious(id) => Some(Decision {
+                eco,
+                name: name.into(),
+                version: Some(v.clone()),
+                block: false,
+                reason: "malicious".into(),
+                id: Some(id.clone()),
+                detail: format!("{place}から外しました：{}", r.message()),
+                what: "meta",
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+fn npm_tarball(
+    st: &State,
+    f: &dyn Fetcher,
+    name: &str,
+    file: &str,
+    doc: &Value,
+    db: &kanmon_core::mal::MalDb,
+    p: &Policy,
+) -> Reply {
+    let Some(ver) = guard::npm_tarball_version(name, file) else {
+        return blocked(Eco::Npm, name, None, "tarball", &Reason::Malformed);
+    };
+    let published = doc.get("time").and_then(|t| t.get(&ver)).and_then(Value::as_str).and_then(guard::parse_time);
+    if let Some(r) = guard::judge(db, Eco::Npm, name, &ver, published, p) {
+        return blocked(Eco::Npm, name, Some(&ver), "tarball", &r);
+    }
+    let paused = st.paused();
+    let (url, digest) = match guard::npm_dist(doc, &ver) {
+        Ok(x) => x,
+        Err(e) => return unverifiable(Eco::Npm, name, Some(&ver), "tarball", &format!("{e}")),
+    };
+    fetch_verified(st, f, Eco::Npm, name, &ver, &url, digest, "tarball", paused, "application/octet-stream")
+}
+
+// ---------------------------------------------------------------- PyPI
+
+fn pypi_index(st: &State, f: &dyn Fetcher, r: &Req, raw: &str) -> Reply {
+    let Some(name) = unescape(raw) else { return Reply::error(400, "名前の形が正しくありません") };
+    if name.is_empty() {
+        return Reply::error(404, "全体の索引は扱いません（個別のプロジェクトを指定してください）");
+    }
+    if !guard::valid_pypi_name(&name) {
+        return Reply::error(400, "名前の形が正しくありません");
+    }
+    let project = normalize(Eco::Pypi, &name);
+    let (p, db) = match ready(st) {
+        Ok(x) => x,
+        Err(m) => return unverifiable(Eco::Pypi, &project, None, "meta", &m),
+    };
+    let doc = match st.pypi_doc(f, &project) {
+        Ok(Some(d)) => d,
+        Ok(None) => return Reply::error(404, "見つかりません"),
+        Err(e) => return unverifiable(Eco::Pypi, &project, None, "meta", &format!("上流に届きません: {e:#}")),
+    };
+    let base = format!("http://{}/pypi/files/", r.host);
+    let mut d = (*doc).clone();
+    let res = match guard::filter_pypi(&mut d, &project, &db, &p, &base) {
+        Ok(x) => x,
+        Err(e) => return unverifiable(Eco::Pypi, &project, None, "meta", &format!("索引を読めません: {e}")),
+    };
+    annotate(&mut d, "_kanmon_guard", &res.removed);
+    let mut rep = if r.accept.contains(PYPI_JSON) {
+        Reply { status: 200, ctype: PYPI_JSON, body: Body::Bytes(d.to_string().into_bytes()), decisions: vec![] }
+    } else {
+        Reply {
+            status: 200,
+            ctype: "text/html; charset=utf-8",
+            body: Body::Bytes(guard::pypi_html(&d, &project).into_bytes()),
+            decisions: vec![],
+        }
+    };
+    if res.kept == 0 && !res.removed.is_empty() {
+        rep.decisions.push(all_removed(Eco::Pypi, &project, &res.removed));
+    } else {
+        rep.decisions = filtered(Eco::Pypi, &project, &res.removed, "索引");
+    }
+    rep.decisions.truncate(20);
+    rep
+}
+
+fn pypi_file(st: &State, f: &dyn Fetcher, rest: &str) -> Reply {
+    let parts: Vec<&str> = rest.splitn(3, '/').collect();
+    let [project, sha, filename] = parts[..] else { return Reply::error(404, "見つかりません") };
+    let Some(filename) = unescape(filename) else {
+        return Reply::error(400, "ファイル名の形が正しくありません");
+    };
+    if !guard::valid_pypi_name(project) || normalize(Eco::Pypi, project) != project || sha.len() != 64 {
+        return Reply::error(400, "パスの形が正しくありません");
+    }
+    let (p, db) = match ready(st) {
+        Ok(x) => x,
+        Err(m) => return unverifiable(Eco::Pypi, project, None, "file", &m),
+    };
+    let doc = match st.pypi_doc(f, project) {
+        Ok(Some(d)) => d,
+        Ok(None) => return Reply::error(404, "見つかりません"),
+        Err(e) => return unverifiable(Eco::Pypi, project, None, "file", &format!("上流に届きません: {e:#}")),
+    };
+    // 索引にある（ファイル名と sha256 が両方一致する）ものだけを取る
+    let entry = doc.get("files").and_then(Value::as_array).and_then(|fs| {
+        fs.iter().find(|x| {
+            x.get("filename").and_then(Value::as_str) == Some(filename.as_str())
+                && x.get("hashes")
+                    .and_then(|h| h.get("sha256"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.eq_ignore_ascii_case(sha))
+        })
+    });
+    let Some(entry) = entry else { return Reply::error(404, "索引にないファイルです") };
+    let Some(ver) = guard::pypi_file_version(project, &filename) else {
+        return blocked(Eco::Pypi, project, None, "file", &Reason::Malformed);
+    };
+    let published = entry.get("upload-time").and_then(Value::as_str).and_then(guard::parse_time);
+    if let Some(r) = guard::judge(&db, Eco::Pypi, project, &ver, published, &p) {
+        return blocked(Eco::Pypi, project, Some(&ver), "file", &r);
+    }
+    let paused = st.paused();
+    let Some(url) = entry.get("url").and_then(Value::as_str) else {
+        return unverifiable(Eco::Pypi, project, Some(&ver), "file", "ファイルの URL がありません");
+    };
+    // 索引の URL は相対のことがある（PEP 503）。pypi.org の索引は絶対 URL を返す
+    let url = if url.starts_with("https://") { url.to_string() } else { format!("{PYPI_UP}/{project}/{url}") };
+    let ctype = "application/octet-stream";
+    fetch_verified(
+        st,
+        f,
+        Eco::Pypi,
+        project,
+        &ver,
+        &url,
+        Digest::Sha256Hex(sha.to_ascii_lowercase()),
+        "file",
+        paused,
+        ctype,
+    )
+}
+
+// ---------------------------------------------------------------- 共通：取得とハッシュの照合
+
+struct Tee<'a> {
+    file: &'a mut std::fs::File,
+    v: &'a mut Verifier,
+}
+
+impl Write for Tee<'_> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        let n = self.file.write(b)?;
+        self.v.update(&b[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fetch_verified(
+    st: &State,
+    f: &dyn Fetcher,
+    eco: Eco,
+    name: &str,
+    ver: &str,
+    url: &str,
+    digest: Digest,
+    what: &'static str,
+    paused: Option<Pause>,
+    ctype: &'static str,
+) -> Reply {
+    if !kanmon_net::allowed_url(url) {
+        return unverifiable(eco, name, Some(ver), what, &format!("許可していない取得先です: {url}"));
+    }
+    let res = (|| -> Result<Option<std::fs::File>> {
+        let mut file = st.temp_file()?;
+        let mut v = Verifier::new(digest);
+        f.get_to(url, st.cfg.max_file, &mut Tee { file: &mut file, v: &mut v })?;
+        if !v.finish() {
+            return Ok(None);
+        }
+        file.flush()?;
+        file.rewind()?;
+        Ok(Some(file))
+    })();
+    let ok = |reason: &str, detail: String| Decision {
+        eco,
+        name: name.into(),
+        version: Some(ver.into()),
+        block: false,
+        reason: reason.into(),
+        id: None,
+        detail,
+        what,
+    };
+    match res {
+        Ok(Some(file)) => Reply { status: 200, ctype, body: Body::File(file), decisions: vec![] }.with(match paused {
+            Some(p) => ok("paused", format!("一時的な素通し中（{} まで）", p.until_text())),
+            None => ok("ok", String::new()),
+        }),
+        Ok(None) => {
+            Reply::error(502, "ハッシュが合いません（レジストリの記録と違うファイルが届きました）").with(Decision {
+                block: true,
+                reason: "hash_mismatch".into(),
+                detail: format!("ハッシュが合いません: {url}"),
+                ..ok("", String::new())
+            })
+        }
+        Err(e) => match kanmon_net::status_of(&e) {
+            Some(404) => Reply::error(404, "見つかりません"),
+            _ => unverifiable(eco, name, Some(ver), what, &format!("取得できません: {e:#}")),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::Cfg;
+    use base64::Engine as _;
+    use sha2::Digest as _;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    pub struct Fake {
+        pub m: HashMap<String, Vec<u8>>,
+        pub calls: Mutex<Vec<String>>,
+    }
+    impl Fetcher for Fake {
+        fn get(&self, url: &str, max: u64) -> Result<Vec<u8>> {
+            self.calls.lock().unwrap().push(url.to_string());
+            let d = self
+                .m
+                .get(url)
+                .cloned()
+                .ok_or_else(|| anyhow::Error::from(kanmon_net::StatusError { code: 404, url: url.into() }))?;
+            if d.len() as u64 > max {
+                anyhow::bail!("大きすぎる");
+            }
+            Ok(d)
+        }
+        fn post(&self, url: &str, _: &str, body: &[u8], _: u64) -> Result<(u16, Vec<u8>)> {
+            Ok((200, format!("{url} {}", body.len()).into_bytes()))
+        }
+    }
+
+    const NOW: i64 = 1_798_329_600; // 2026-12-27T00:00:00Z
+
+    fn state(dir: &std::path::Path) -> State {
+        let db = kanmon_core::mal::MalDb::parse(&format!(
+            "KMAL1\t{}\t2\nnpm\tevil\tMAL-1\t*\npypi\tbad-pkg\tMAL-2\tv=1.0\n",
+            NOW - 86_400
+        ))
+        .unwrap();
+        let mut cfg = Cfg::for_test(dir);
+        cfg.cooldown_s = 3 * 86_400;
+        let st = State::new(cfg);
+        st.set_mal_for_test(db);
+        st.set_now_for_test(NOW);
+        st
+    }
+
+    fn req<'a>(path: &'a str) -> Req<'a> {
+        Req { method: "GET", path, host: "127.0.0.1:18873", accept: "", content_type: "", body: b"" }
+    }
+
+    fn body(r: &mut Reply) -> Vec<u8> {
+        match &mut r.body {
+            Body::Bytes(b) => b.clone(),
+            Body::File(f) => {
+                let mut v = vec![];
+                std::io::Read::read_to_end(f, &mut v).unwrap();
+                v
+            }
+        }
+    }
+
+    fn integ(d: &[u8]) -> String {
+        format!("sha512-{}", base64::engine::general_purpose::STANDARD.encode(sha2::Sha512::digest(d)))
+    }
+
+    fn npm_fake() -> Fake {
+        let doc = json!({
+            "name": "is-number",
+            "dist-tags": {"latest": "7.1.0"},
+            "versions": {
+                "7.0.0": {"dist": {"tarball": "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz", "integrity": integ(b"good")}},
+                "7.1.0": {"dist": {"tarball": "https://registry.npmjs.org/is-number/-/is-number-7.1.0.tgz", "integrity": integ(b"new")}},
+                "6.0.0": {"dist": {"tarball": "https://registry.npmjs.org/is-number/-/is-number-6.0.0.tgz", "integrity": integ(b"good")}}
+            },
+            "time": {"7.0.0": "2020-01-01T00:00:00Z", "6.0.0": "2019-01-01T00:00:00Z", "7.1.0": "2026-12-26T00:00:00Z"}
+        });
+        let evil = json!({"name": "evil", "dist-tags": {"latest": "1.0.0"},
+            "versions": {"1.0.0": {"dist": {"tarball": "https://registry.npmjs.org/evil/-/evil-1.0.0.tgz", "integrity": integ(b"x")}}},
+            "time": {"1.0.0": "2020-01-01T00:00:00Z"}});
+        let mut m = HashMap::new();
+        m.insert("https://registry.npmjs.org/is-number".into(), doc.to_string().into_bytes());
+        m.insert("https://registry.npmjs.org/evil".into(), evil.to_string().into_bytes());
+        m.insert("https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz".into(), b"good".to_vec());
+        m.insert("https://registry.npmjs.org/is-number/-/is-number-6.0.0.tgz".into(), b"tampered".to_vec());
+        Fake { m, calls: Mutex::new(vec![]) }
+    }
+
+    #[test]
+    fn npm_paths() {
+        let d = std::env::temp_dir().join(format!("kg-npm-{}", std::process::id()));
+        let st = state(&d);
+        let f = npm_fake();
+        // packument：クールダウン中の 7.1.0 を消し、latest を 7.0.0 に
+        let mut r = handle(&st, &f, &req("/npm/is-number"));
+        assert_eq!(r.status, 200);
+        let v: Value = serde_json::from_slice(&body(&mut r)).unwrap();
+        assert_eq!(v["dist-tags"]["latest"], "7.0.0");
+        assert!(v["versions"].get("7.1.0").is_none());
+        assert!(v["_kanmonGuard"]["removed"]["7.1.0"].as_str().unwrap().contains("クールダウン"));
+        assert!(r.decisions.is_empty());
+        // 古い版の tarball は integrity と照合して返す
+        let mut r = handle(&st, &f, &req("/npm/is-number/-/is-number-7.0.0.tgz"));
+        assert_eq!((r.status, body(&mut r)), (200, b"good".to_vec()));
+        assert_eq!(r.decisions[0].reason, "ok");
+        // ロックファイルで固定されたクールダウン中の版も止める
+        let r = handle(&st, &f, &req("/npm/is-number/-/is-number-7.1.0.tgz"));
+        assert_eq!(r.status, 403);
+        assert_eq!((r.decisions[0].reason.as_str(), r.decisions[0].block), ("cooldown", true));
+        // ハッシュ不一致
+        let r = handle(&st, &f, &req("/npm/is-number/-/is-number-6.0.0.tgz"));
+        assert_eq!((r.status, r.decisions[0].reason.as_str()), (502, "hash_mismatch"));
+        // 悪性（全版）：packument は 403 と、悪性の版を外した知らせ
+        let r = handle(&st, &f, &req("/npm/evil"));
+        assert_eq!(r.status, 403);
+        // すべて悪性なら 1 件の block（reason は malicious）
+        assert_eq!(r.decisions.len(), 1);
+        assert_eq!((r.decisions[0].reason.as_str(), r.decisions[0].block), ("malicious", true));
+        assert_eq!(r.decisions[0].id.as_deref(), Some("MAL-1"));
+        let r = handle(&st, &f, &req("/npm/evil/-/evil-1.0.0.tgz"));
+        assert_eq!((r.status, r.decisions[0].id.as_deref()), (403, Some("MAL-1")));
+        // 上流に無い
+        assert_eq!(handle(&st, &f, &req("/npm/nothing-here")).status, 404);
+        // 外の名前・壊れたパス・書き込み
+        assert_eq!(handle(&st, &f, &Req { host: "evil.example:18873", ..req("/npm/is-number") }).status, 403);
+        assert_eq!(handle(&st, &f, &req("/npm/../etc/passwd")).status, 400);
+        assert_eq!(handle(&st, &f, &Req { method: "PUT", ..req("/npm/is-number") }).status, 405);
+        // audit は中継
+        let mut r =
+            handle(&st, &f, &Req { method: "POST", body: b"{}", ..req("/npm/-/npm/v1/security/advisories/bulk") });
+        assert_eq!(body(&mut r), b"https://registry.npmjs.org/-/npm/v1/security/advisories/bulk 2".to_vec());
+        // パッケージ情報はキャッシュから（上流には 1 回ずつ）
+        let calls = f.calls.lock().unwrap();
+        assert_eq!(calls.iter().filter(|u| u.as_str() == "https://registry.npmjs.org/is-number").count(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn npm_scoped_and_unverifiable() {
+        let d = std::env::temp_dir().join(format!("kg-npm2-{}", std::process::id()));
+        let st = state(&d);
+        let mut f = npm_fake();
+        let doc = f.m["https://registry.npmjs.org/is-number"].clone();
+        f.m.insert("https://registry.npmjs.org/@s%2fp".into(), doc);
+        assert_eq!(handle(&st, &f, &req("/npm/@s%2fp")).status, 200);
+        assert_eq!(handle(&st, &f, &req("/npm/@s/p")).status, 200);
+        // 一覧が古い → 止める
+        st.set_now_for_test(NOW + 30 * 86_400);
+        let r = handle(&st, &f, &req("/npm/is-number"));
+        assert_eq!((r.status, r.decisions[0].reason.as_str()), (503, "unverifiable"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn pause_lets_cooldown_through_but_still_hashes() {
+        let d = std::env::temp_dir().join(format!("kg-pause-{}", std::process::id()));
+        let st = state(&d);
+        let mut f = npm_fake();
+        f.m.insert("https://registry.npmjs.org/is-number/-/is-number-7.1.0.tgz".into(), b"new".to_vec());
+        st.set_pause_for_test(Some(NOW + 600));
+        let mut r = handle(&st, &f, &req("/npm/is-number/-/is-number-7.1.0.tgz"));
+        assert_eq!((r.status, body(&mut r)), (200, b"new".to_vec()));
+        assert_eq!(r.decisions[0].reason, "paused");
+        // 素通し中でもハッシュと悪性の一覧は見る。一覧が古くても手元のもので照合する
+        assert_eq!(handle(&st, &f, &req("/npm/is-number/-/is-number-6.0.0.tgz")).status, 502);
+        st.set_now_for_test(NOW + 30 * 86_400);
+        st.set_pause_for_test(Some(NOW + 30 * 86_400 + 600));
+        assert_eq!(handle(&st, &f, &req("/npm/evil/-/evil-1.0.0.tgz")).status, 403);
+        assert_eq!(handle(&st, &f, &req("/npm/is-number")).status, 200);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn pypi_paths() {
+        let d = std::env::temp_dir().join(format!("kg-pypi-{}", std::process::id()));
+        let st = state(&d);
+        let sha = |b: &[u8]| sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let idx = json!({"meta": {"api-version": "1.1"}, "name": "bad-pkg", "files": [
+            {"filename": "bad_pkg-0.9-py3-none-any.whl", "url": "https://files.pythonhosted.org/p/a.whl",
+             "hashes": {"sha256": sha(b"wheel")}, "upload-time": "2025-01-01T00:00:00Z"},
+            {"filename": "bad_pkg-1.0-py3-none-any.whl", "url": "https://files.pythonhosted.org/p/b.whl",
+             "hashes": {"sha256": sha(b"evil")}, "upload-time": "2025-01-01T00:00:00Z"}
+        ]});
+        let mut m = HashMap::new();
+        m.insert("https://pypi.org/simple/bad-pkg/".to_string(), idx.to_string().into_bytes());
+        m.insert("https://files.pythonhosted.org/p/a.whl".to_string(), b"wheel".to_vec());
+        m.insert("https://files.pythonhosted.org/p/b.whl".to_string(), b"evil".to_vec());
+        let f = Fake { m, calls: Mutex::new(vec![]) };
+        // JSON の索引
+        let mut r = handle(&st, &f, &Req { accept: PYPI_JSON, ..req("/pypi/simple/Bad_Pkg/") });
+        assert_eq!((r.status, r.ctype), (200, PYPI_JSON));
+        let v: Value = serde_json::from_slice(&body(&mut r)).unwrap();
+        assert_eq!(v["files"].as_array().unwrap().len(), 1);
+        let url = v["files"][0]["url"].as_str().unwrap().to_string();
+        assert!(url.starts_with("http://127.0.0.1:18873/pypi/files/bad-pkg/"));
+        // 一部の版だけ悪性：入れる処理は続くので block ではない（kanmond は filter として扱う）
+        assert_eq!((r.decisions[0].reason.as_str(), r.decisions[0].block), ("malicious", false));
+        // HTML の索引（古い pip）
+        let mut r = handle(&st, &f, &req("/pypi/simple/bad-pkg/"));
+        assert!(String::from_utf8(body(&mut r)).unwrap().contains("bad_pkg-0.9-py3-none-any.whl#sha256="));
+        // ファイル
+        let path = url.trim_start_matches("http://127.0.0.1:18873");
+        let mut r = handle(&st, &f, &req(path));
+        assert_eq!((r.status, body(&mut r)), (200, b"wheel".to_vec()));
+        // 索引から外したファイルを直接頼んでも止める
+        let p2 = format!("/pypi/files/bad-pkg/{}/bad_pkg-1.0-py3-none-any.whl", sha(b"evil"));
+        let r = handle(&st, &f, &req(&p2));
+        assert_eq!((r.status, r.decisions[0].reason.as_str()), (403, "malicious"));
+        // 索引に無い組み合わせ（ハッシュの付け替え）は 404
+        let p3 = format!("/pypi/files/bad-pkg/{}/bad_pkg-0.9-py3-none-any.whl", sha(b"evil"));
+        assert_eq!(handle(&st, &f, &req(&p3)).status, 404);
+        assert_eq!(handle(&st, &f, &req("/pypi/simple/")).status, 404);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn hosts() {
+        assert!(host_ok("127.0.0.1:18873"));
+        assert!(host_ok("localhost:18873"));
+        assert!(host_ok("[::1]:18873"));
+        assert!(host_ok("127.0.0.1"));
+        assert!(!host_ok("127.0.0.1.evil.example:18873"));
+        assert!(!host_ok(""));
+    }
+}

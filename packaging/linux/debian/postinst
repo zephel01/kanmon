@@ -3,6 +3,11 @@
 # 自動では起動しない（設定を見てから利用者が有効にする）
 set -e
 install -d -m 0750 /var/lib/kanmon /var/log/kanmon
+# kanmon guard（v0.5.10）を動かす権限なしの専用ユーザー
+if ! id kanmon-guard >/dev/null 2>&1; then
+  useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin kanmon-guard 2>/dev/null \
+    || adduser --system --no-create-home --group kanmon-guard >/dev/null 2>&1 || true
+fi
 [ -f /etc/kanmon/blocklist.txt ] || install -m 0644 /dev/null /etc/kanmon/blocklist.txt
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload >/dev/null 2>&1 || true
@@ -10,6 +15,11 @@ if [ -d /run/systemd/system ]; then
     systemctl restart kanmond || true
   else
     echo "kanmon を入れました。起動：sudo systemctl enable --now kanmond（設定：/etc/kanmon/kanmon.toml）"
+  fi
+  if systemctl is-active --quiet kanmon-guard; then
+    systemctl restart kanmon-guard || true
+  else
+    echo "kanmon guard（npm・pip の代理）：sudo systemctl enable --now kanmon-guard の後、kanmonctl guard setup"
   fi
 fi
 exit 0
