@@ -288,6 +288,16 @@ fn fetch(t: &Target, s: &Scratch, cwd: &Path, arch: &str) -> Result<String> {
                 &work,
             )?;
             let _ = std::fs::remove_dir_all(work.join("node_modules"));
+            // npm のキャッシュは取得した URL で引くので、コンテナの中でも手元と同じ取得先（guard 等）を指す。
+            // ネットワークは無いので、実際にはつながらない
+            let registry = Command::new("npm")
+                .args(["config", "get", "registry"])
+                .current_dir(&work)
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|r| r.starts_with("http://") || r.starts_with("https://"))
+                .unwrap_or_else(|| "https://registry.npmjs.org/".into());
             let _ = std::fs::remove_file(work.join(".npmrc"));
             // 入れたあと、直接の依存を一度 require する
             std::fs::write(
@@ -295,8 +305,9 @@ fn fetch(t: &Target, s: &Scratch, cwd: &Path, arch: &str) -> Result<String> {
                 "const p=require('/work/package.json');for(const n of Object.keys(Object.assign({},p.dependencies,p.optionalDependencies))){try{require(require.resolve(n,{paths:['/work']}))}catch(e){}}\n",
             )?;
             Ok(format!(
-                "cd /work\n{} --offline --cache /cache --no-audit --no-fund --loglevel=error > /out/install.log 2>&1\necho $? > /out/install.rc\n{}\n",
+                "cd /work\n{} --offline --cache /cache --registry {} --no-audit --no-fund --loglevel=error > /out/install.log 2>&1\necho $? > /out/install.rc\n{}\n",
                 strace("t", "npm ci"),
+                sh_quote(&registry),
                 strace("r", "node /out/require.js")
             ))
         }
