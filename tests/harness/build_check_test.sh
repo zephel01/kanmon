@@ -26,5 +26,5 @@ fake kanmonctl 9.9.10
 ng check_build_version "$T"            # 片方だけ違う
 # 実際のリポジトリの Cargo.toml から版を読めること
 v=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)
-if [ -n "$v" ]; then echo "PASS（リポジトリの版 $v）"; else echo "FAIL: 版を読めない"; fail=1; fi
+if [ -n "$v" ]; then echo "PASS（リポジトリの版 ${v}）"; else echo "FAIL: 版を読めない"; fail=1; fi
 [ "$fail" = 0 ] && echo "RESULT: OK" || { echo "RESULT: NG"; exit 1; }

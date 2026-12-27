@@ -63,7 +63,7 @@ launchd_start system com.kanmon.kanmond $P/Library/LaunchDaemons/com.kanmon.kanm
 
 # ---- kanmon guard（npm・PyPI の代理、v0.5.10）。専用ユーザー _kanmonguard で動かす
 GU=_kanmonguard
-echo "kanmon guard を入れます（専用ユーザー $GU）"
+echo "kanmon guard を入れます（専用ユーザー ${GU}）"
 # 属性を確かめて、違っていれば設定する（前回の導入が途中で止まっても、やり直せば揃う）
 ensure_attr() {
   local cur
@@ -82,7 +82,7 @@ if [ -z "$P" ]; then
     [ -n "$gid" ] || { echo "_kanmonguard に使える番号がありません" >&2; exit 1; }
     dscl . -read "/Groups/$GU" >/dev/null 2>&1 || dscl . -create "/Groups/$GU" PrimaryGroupID "$gid"
     dscl . -create "/Users/$GU" UniqueID "$gid"
-    echo "専用ユーザー $GU（$gid）を作りました"
+    echo "専用ユーザー ${GU}（${gid}）を作りました"
   fi
   uid=$(dscl . -read "/Users/$GU" UniqueID | awk '{print $2}')
   if ! dscl . -read "/Groups/$GU" PrimaryGroupID >/dev/null 2>&1; then
@@ -97,7 +97,7 @@ if [ -z "$P" ]; then
   ensure_attr "/Groups/$GU" RealName kanmon-guard
   # パスワードは '*'（ログインできない）。読み出せないので毎回書く
   dscl . -create "/Users/$GU" Password '*' || echo "警告: $GU のパスワードを無効にできません" >&2
-  echo "  $GU：uid $uid・gid $gidv・シェル $(dscl . -read "/Users/$GU" UserShell | awk '{print $2}')"
+  echo "  ${GU}：uid ${uid}・gid ${gidv}・シェル $(dscl . -read "/Users/$GU" UserShell | awk '{print $2}')"
 fi
 install -d -m 0700 "$P/Library/Caches/kanmon-guard"
 GL="$P/Library/Logs/kanmon/guard.log"

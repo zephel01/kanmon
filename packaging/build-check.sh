@@ -18,7 +18,7 @@ check_build_version() {
     fi
     got=$("$root/target/release/$bin" --version 2>/dev/null | awk '{print $2}')
     if [ "$got" != "$want" ]; then
-      echo "target/release/$bin の版（${got:-不明}）がリポジトリの版（$want）と違います。" >&2
+      echo "target/release/$bin の版（${got:-不明}）がリポジトリの版（${want}）と違います。" >&2
       echo "先に cargo build --release を実行してください（sudo なしで）" >&2
       return 1
     fi
