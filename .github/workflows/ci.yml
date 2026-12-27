@@ -1,39 +1,78 @@
 name: ci
 on:
+  # ブランチへの push と PR で同じコミットを二重に走らせない（macOS のランナーが足りず取り消されていた）。
+  # main への push（マージ）と PR だけで走らせる。PR を作る前に CI を回したいときは手動で起動する
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: macOS のランナー（arm64 が混んでいて急ぐときだけ Intel に替える。Intel で通っても arm64 の確認にはならない）
+        type: choice
+        options: [macos-latest, macos-15-intel, macos-15, macos-26]
+        default: macos-latest
+# 同じ PR に新しく push したら、古い実行（Mac の順番待ちを含む）を取り消す。main への push は取り消さない
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  # 文書（.md・docs/）だけの変更か。文書だけなら macOS のジョブを if で飛ばす（飛ばしたジョブは成功扱い）。
+  # paths-ignore は使わない（必須のチェックが Pending のまま残り、マージできなくなるため）
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.d.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: d
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: bash .github/scripts/changes.sh
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+          targets: aarch64-apple-darwin
       - name: libpcap（DNS・SNI の観測に使う）
-        if: runner.os == 'Linux'
         run: |
           # 外部のリポジトリ（packages.microsoft.com 等）の失敗で止めない。取れた一覧で入れる
           sudo apt-get -o Acquire::Retries=5 update || echo '::warning::apt-get update が一部失敗（取れた一覧で続ける）'
           sudo apt-get -o Acquire::Retries=5 install -y libpcap-dev
       - name: 導入スクリプト（launchd の入れ替え）の確認
-        if: runner.os == 'Linux'
         run: |
-          shellcheck -x -S warning packaging/launchd-lib.sh packaging/install-macos.sh packaging/install-linux.sh packaging/build-check.sh macos/install-app.sh tests/harness/launchd_lib_test.sh tests/harness/build_check_test.sh
+          shellcheck -x -S warning packaging/launchd-lib.sh packaging/install-macos.sh packaging/install-linux.sh packaging/build-check.sh macos/install-app.sh tests/harness/launchd_lib_test.sh tests/harness/build_check_test.sh .github/scripts/changes.sh .github/scripts/fake-cc.sh
           tests/harness/launchd_lib_test.sh
           tests/harness/build_check_test.sh
+      - name: ci の再実行の判定（ci_retry.py）
+        run: python3 .github/scripts/ci_retry_test.py
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # macOS 専用のコード（#[cfg(target_os = "macos")]）の型と書き方を、Mac を待たずに Linux で調べる。
+      # clippy はリンクしないので、C を含むクレート（ring 等）は何もしないコンパイラで通す（できたものは動かない）
+      - name: macOS 向けの clippy（Linux で）
+        env:
+          CC_aarch64_apple_darwin: ${{ github.workspace }}/.github/scripts/fake-cc.sh
+          AR_aarch64_apple_darwin: ${{ github.workspace }}/.github/scripts/fake-cc.sh
+        run: cargo clippy --workspace --all-targets --target aarch64-apple-darwin -- -D warnings
       - run: cargo test --workspace
+
   # Linux のパッケージを作り、実際にコンテナに入れて確かめる（リリースと同じ作り方）
   package-deb:
     runs-on: ubuntu-22.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -55,6 +94,7 @@ jobs:
 
   package-rpm:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     container: almalinux:9
     steps:
       - name: ビルドに要るもの（libpcap-devel は CRB にある）
@@ -75,6 +115,7 @@ jobs:
   package-rpm-install:
     needs: package-rpm
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -88,20 +129,34 @@ jobs:
             docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/.github/scripts:/s:ro" "$img" sh /s/check-installed.sh rpm
           done
 
-  macos-app:
-    runs-on: macos-latest
+  # macOS は 1 つのジョブにまとめ、Linux が通ってから 1 回だけ Mac を取りに行く（Rust のテスト → Kanmon.app）
+  macos:
+    needs: [changes, linux]
+    if: ${{ needs.changes.outputs.code == 'true' }}
+    runs-on: ${{ inputs.macos || 'macos-latest' }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      # テストが落ちてもアプリのビルドは確かめる（Mac を取り直さずに済むように）
       - name: SwiftUI のマクロを使っていないか（Command Line Tools ではビルドできないため）
+        if: ${{ !cancelled() }}
         run: |
           if grep -rnE '@State[[:space:]]|@State$|@Observable|@Bindable|#Preview' macos/KanmonBar/Sources; then
             echo "SwiftUI のマクロは使えません（CLAUDE.md 参照）"; exit 1
           fi
       - name: Swift のテスト（kanmond との JSON の取り決め）
+        if: ${{ !cancelled() }}
         run: cd macos/KanmonBar && swift test
       - name: Kanmon.app（メニューバーアプリ）をビルド
+        if: ${{ !cancelled() }}
         run: bash macos/build-app.sh
       - name: バンドルの中身を確認
+        if: ${{ !cancelled() }}
         run: |
           plutil -p macos/build/Kanmon.app/Contents/Info.plist
           file macos/build/Kanmon.app/Contents/MacOS/KanmonBar

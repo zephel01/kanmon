@@ -345,6 +345,25 @@ pub struct CodeSignature {
     pub signing_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
+    /// 署名の検証に失敗したとき、署名の後に変わったファイル（バンドルからの相対パス。最大 50 件。macOS）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_files: Vec<ChangedFile>,
+    /// changed_files の組の指紋（パス・種類・SHA-256 を並べた SHA-256）。前回と違えば知らせ直す
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes_digest: Option<String>,
+    /// 変わったファイルの組が、同じプロセス（同じ実行ファイル）で前に見た組と違う（初めての組）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changes_new: bool,
+}
+
+/// 署名の後に変わったファイル 1 件
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedFile {
+    pub path: String,
+    /// added / modified / missing
+    pub change: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

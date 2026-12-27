@@ -8,6 +8,8 @@
 - 変更のたびに次を通す：
   - `cargo test --workspace`
   - `cargo clippy --workspace --all-targets`（警告 0）
+  - macOS 専用のコードを触ったら、Linux でも macOS 向けの clippy を通す（Mac を待たずに見つけるため。C を含むクレートは何もしないコンパイラで通す）：
+    `CC_aarch64_apple_darwin=$PWD/.github/scripts/fake-cc.sh AR_aarch64_apple_darwin=$PWD/.github/scripts/fake-cc.sh cargo clippy --workspace --all-targets --target aarch64-apple-darwin -- -D warnings`
   - root が使える環境では `sudo tests/harness/run_linux.sh`
 - `kanmon-core` に OS 依存コードを入れない。OS 依存は `kanmond` に置き、`#[cfg(target_os = ...)]` で分ける。macOS 専用の解析関数は純関数にして Linux でもテストできるようにする。
 - 検知ルール（`detections/*.yaml`）を変えたら、`tests/fixtures/replay-cases.jsonl` に期待値を足す（`crates/kanmon-core/tests/replay_cases.rs` が回帰を見る）。

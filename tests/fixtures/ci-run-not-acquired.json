@@ -1,0 +1,260 @@
+{
+ "total_count": 6,
+ "jobs": [
+  {
+   "id": 161216971242,
+   "name": "test (macos-latest)",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "labels": [
+    "macos-latest"
+   ],
+   "run_attempt": 2,
+   "steps": []
+  },
+  {
+   "id": 161216972717,
+   "name": "package-deb",
+   "status": "completed",
+   "conclusion": "success",
+   "labels": [
+    "ubuntu-22.04"
+   ],
+   "run_attempt": 2,
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@v4",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run dtolnay/rust-toolchain@stable",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run # 外部のリポジトリ（packages.microsoft.com 等）の失敗で止めない。取れた一覧で入れる",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run cargo build --release -p kanmond -p kanmonctl -p kanmon-guard",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run taiki-e/install-action@v2",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run bash .github/scripts/build-linux-packages.sh deb",
+     "conclusion": "success"
+    },
+    {
+     "name": "Ubuntu 22.04・24.04・Debian 12 に入れる",
+     "conclusion": "success"
+    },
+    {
+     "name": "Post Run actions/checkout@v4",
+     "conclusion": "success"
+    },
+    {
+     "name": "Complete job",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 161216973036,
+   "name": "package-rpm",
+   "status": "completed",
+   "conclusion": "success",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_attempt": 2,
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Initialize containers",
+     "conclusion": "success"
+    },
+    {
+     "name": "ビルドに要るもの（libpcap-devel は CRB にある）",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@v4",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run dtolnay/rust-toolchain@stable",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run cargo build --release -p kanmond -p kanmonctl -p kanmon-guard",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run cargo install --locked cargo-generate-rpm",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run bash .github/scripts/build-linux-packages.sh rpm",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/upload-artifact@v4",
+     "conclusion": "success"
+    },
+    {
+     "name": "Post Run actions/checkout@v4",
+     "conclusion": "success"
+    },
+    {
+     "name": "Stop containers",
+     "conclusion": "success"
+    },
+    {
+     "name": "Complete job",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 161216973327,
+   "name": "test (ubuntu-latest)",
+   "status": "completed",
+   "conclusion": "success",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_attempt": 2,
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@v4",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run dtolnay/rust-toolchain@stable",
+     "conclusion": "success"
+    },
+    {
+     "name": "libpcap（DNS・SNI の観測に使う）",
+     "conclusion": "success"
+    },
+    {
+     "name": "導入スクリプト（launchd の入れ替え）の確認",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run cargo fmt --all --check",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run cargo clippy --workspace --all-targets -- -D warnings",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run cargo test --workspace",
+     "conclusion": "success"
+    },
+    {
+     "name": "Post Run actions/checkout@v4",
+     "conclusion": "success"
+    },
+    {
+     "name": "Complete job",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 161216973925,
+   "name": "package-rpm-install",
+   "status": "completed",
+   "conclusion": "success",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_attempt": 2,
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@v4",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/download-artifact@v4",
+     "conclusion": "success"
+    },
+    {
+     "name": "Fedora・AlmaLinux 9 に入れる",
+     "conclusion": "success"
+    },
+    {
+     "name": "Post Run actions/checkout@v4",
+     "conclusion": "success"
+    },
+    {
+     "name": "Complete job",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 161217037919,
+   "name": "macos-app",
+   "status": "completed",
+   "conclusion": "success",
+   "labels": [
+    "macos-latest"
+   ],
+   "run_attempt": 2,
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@v4",
+     "conclusion": "success"
+    },
+    {
+     "name": "SwiftUI のマクロを使っていないか（Command Line Tools ではビルドできないため）",
+     "conclusion": "success"
+    },
+    {
+     "name": "Swift のテスト（kanmond との JSON の取り決め）",
+     "conclusion": "success"
+    },
+    {
+     "name": "Kanmon.app（メニューバーアプリ）をビルド",
+     "conclusion": "success"
+    },
+    {
+     "name": "バンドルの中身を確認",
+     "conclusion": "success"
+    },
+    {
+     "name": "Post Run actions/checkout@v4",
+     "conclusion": "success"
+    },
+    {
+     "name": "Complete job",
+     "conclusion": "success"
+    }
+   ]
+  }
+ ]
+}

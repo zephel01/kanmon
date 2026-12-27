@@ -31,6 +31,22 @@ detections:
     description: 署名の検証に失敗したが、変わったのはコード以外のファイルだけ
     when: { field: process.code_signature.status, op: eq, value: resources_modified }
 
+  - id: S2c
+    name: config_modified
+    points: 20
+    # S2r と同じくコードは変わっていないが、変わったファイルに設定のデータ（plist・json・xml）が含まれる。
+    # 実行はされないが、読み込まれてアプリの動きを変えうるので画像・文字列より重く見る（v0.5.15）
+    description: 署名の検証に失敗し、変わったファイルに設定のデータ（plist・json・xml）が含まれる
+    when: { field: process.code_signature.status, op: eq, value: config_modified }
+
+  - id: S2n
+    name: signature_changes_new
+    points: 15
+    # 署名の後に変わったファイルの組（パス・種類・SHA-256）が、同じ実行ファイルで前に見た組と違う。
+    # 一度「データだけの変更」と分かったアプリに、後から別のファイルが足された・書き換えられた（v0.5.15）
+    description: 署名の後に変わったファイルが、前回と違う
+    when: { field: process.code_signature.changes_new, op: eq, value: true }
+
   - id: S3
     name: new_binary
     points: 15
