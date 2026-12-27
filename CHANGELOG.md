@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+## [0.5.9] - 2026-12-27
+### 追加
+- 既知の悪性パッケージの一覧との照合（OpenSSF Malicious Packages、npm・PyPI）
+  - kanmond が kanmon-data の Release「mal-data」から毎日取り、**minisign の署名**・SHA-256・形式を確かめてから置く。作成時刻が手元より古い一覧（巻き戻し）は使わない。失敗したら前回分を使い続ける
+  - `kanmonctl inspect` は最初に一覧を見て、本体の版が載っていれば取得もダウンロードもせずに critical（新しいルール I26）。新しく増えた依存も、全版が悪性として載っていれば I26
+  - `kanmonctl mal check npm:名前@版 pypi:名前==版` で照合だけ（ネットワークに出ない。終了コード 0・3・1）。`kanmonctl mal status` で件数と作成日時
+  - 設定 `[mal]`（enabled・url・refresh_hours・dir・file・pubkey）。置き場所は誰でも読める場所（macOS `/Library/Application Support/kanmon/mal`、Linux `/var/cache/kanmon/mal`）
+  - 一覧の作り方（`tools/mal-data/build_mal.py`・`mal-data.yml`）と鍵の準備は docs/mal-data.md
+
+### 変更
+- docs/inspect.md の「限界」から、評価の節と食い違う一文（実物での答え合わせはまだ）を消した
+
 ## [0.5.8] - 2026-11-28
 ### 変更
 - ブラウザの履歴ビューアを開くたびに、kanmon 自身（kanmonctl の待受）が NOTICE 35 点（S2・S3）になっていたのを止めた。

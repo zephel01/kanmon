@@ -51,6 +51,8 @@ pub struct Config {
     pub profile: ProfileCfg,
     /// 宛先の AS（回線の種類・国）。データは kanmon-data の Release から取る
     pub asn: AsnCfg,
+    /// 既知の悪性パッケージの一覧（OpenSSF Malicious Packages）。kanmon-data の Release から毎日取る（v0.5.9）
+    pub mal: MalCfg,
 }
 
 /// 宛先の AS の照合。iptoasn.com のデータを kanmon-data の CI が週 1 回取って縮めたもの（KASN1）を使う。
@@ -65,6 +67,54 @@ pub struct AsnCfg {
     pub refresh_days: u32,
     /// 手元のファイル（KASN1、gzip 可）。指定すると取得しない（社内ミラー・テスト用）
     pub file: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MalCfg {
+    pub enabled: bool,
+    /// KMAL1（gzip）の URL。https のみ。同じ場所に `<url>.sha256` と `<url>.minisig` を置く
+    pub url: String,
+    /// 取り直す間隔（時間）。端末ごとに最大 6 時間ずらす
+    pub refresh_hours: u32,
+    /// 手元のファイル（KMAL1）。指定すると取得しない。署名 `<file>.minisig` も要る（社内ミラー・テスト用）
+    pub file: Option<PathBuf>,
+    /// 置き場所（kanmonctl が読むので誰でも読める場所）。既定 macOS `/Library/Application Support/kanmon/mal`、
+    /// Linux `/var/cache/kanmon/mal`
+    pub dir: Option<PathBuf>,
+    /// 署名の公開鍵（minisign、base64）。既定は実行ファイルに埋め込んだもの
+    pub pubkey: Option<String>,
+}
+
+impl Default for MalCfg {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            url: "https://github.com/zephel01/kanmon-data/releases/download/mal-data/mal.kmal.gz".into(),
+            refresh_hours: 24,
+            file: None,
+            dir: None,
+            pubkey: None,
+        }
+    }
+}
+
+impl MalCfg {
+    pub fn dir(&self) -> PathBuf {
+        self.dir.clone().unwrap_or_else(default_mal_dir)
+    }
+    pub fn pubkey(&self) -> String {
+        self.pubkey.clone().unwrap_or_else(|| kanmon_core::mal::DEFAULT_PUBKEY.to_string())
+    }
+}
+
+/// 悪性パッケージの一覧の既定の置き場所（kanmonctl と同じ）
+pub fn default_mal_dir() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        "/Library/Application Support/kanmon/mal".into()
+    } else {
+        "/var/cache/kanmon/mal".into()
+    }
 }
 
 impl Default for AsnCfg {
@@ -444,6 +494,7 @@ impl Default for Config {
             persistence: PersistCfg::default(),
             profile: ProfileCfg::default(),
             asn: AsnCfg::default(),
+            mal: MalCfg::default(),
         }
     }
 }

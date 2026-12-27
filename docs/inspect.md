@@ -15,6 +15,16 @@ kanmonctl inspect --file new.whl --base-file old.whl --detections …   # 手元
 - `--as-of 2026-06-16` で「その時点で調べたことにする」（過去の事件の振り返り用。「出来たばかりの依存」「公開から日が浅い」の基準が変わる）。
 - 終了コード：0 = warn 未満、2 = warn、3 = critical、1 = 実行エラー（取得できない・ハッシュが合わない・指定の形が正しくない）。
 
+## 既知の悪性パッケージの一覧との照合（v0.5.9）
+kanmond が毎日取る一覧（[OpenSSF Malicious Packages](https://github.com/ossf/malicious-packages)、Apache-2.0）と、手元で照合します。照合のためにネットワークへは出ません（パッケージの名前を外に送りません）。
+
+- `inspect` は最初に一覧を見ます。本体の版が載っていれば、**取得もダウンロードもせずに** critical（I26）を返します。新しく増えた依存は、全版が悪性として載っているものを I26 にします
+- 照合だけをするとき：`kanmonctl mal check npm:名前@版 pypi:名前==版 …`（終了コード 0 = 当たり無し、3 = 当たりあり、1 = エラー）。件数と作成日時は `kanmonctl mal status`
+- 一覧は kanmon-data の CI が毎日作り、minisign で署名します。kanmond と kanmonctl は、署名の合わない一覧を使いません。作成時刻が手元より古い一覧（巻き戻し）も使いません
+- 一覧に載るのは報告された後です。公開された直後の新しい悪性パッケージには効きません（その間は差分の検査と、通信の監視で拾います）
+- 一覧が無い・読めないときは、注意を表示して照合を飛ばします（inspect はいつもどおり続けます）。7 日より古いときも注意を出します
+- 一覧の作り方と署名の鍵の準備は [docs/mal-data.md](mal-data.md)
+
 ## 位置づけ
 入れる前の防御（レジストリ側のブロックリスト、`min-release-age` 等のクールダウン、npm v12 の install スクリプト既定無効）は kanmon の外にあります。inspect はそれを置き換えません。役目は次の 2 つです。
 
@@ -63,6 +73,7 @@ kanmonctl inspect --file new.whl --base-file old.whl --detections …   # 手元
 | `import_time_exec` | I22 | `__init__.py`・`setup.py` の読み込み・導入だけで取得・外部コマンドの起動が走る、`.pth` の 1 行に `exec` 等を詰める | +20 |
 | `dep_from_url` | I23 | GitHub のコミット・URL・ファイルから取る依存が増えた | +30 |
 | `new_dependency` | I24 | 依存が増えた | +5 |
+| `known_malicious` | I26 | 既知の悪性パッケージの一覧（OpenSSF Malicious Packages）に載っている。本体の版、または新しく増えた依存（全版が悪性として載っているもの） | +100 |
 | `new_dep_young` | I25 | 増えた依存が、初公開から 30 日以内か、レジストリに無い。本体と同じ「家族」（`typescript` と `@typescript/…`）は除く | +55 |
 
 `download_exec` は、シェルの `curl … \| sh` のほか、コードの中から取って（urllib・requests・`https.get`・外部コマンドの curl）、置いて（`/tmp`・tempfile・ファイル書き込み）、動かす（subprocess・child_process）形も拾う。Python は別名の import（`import subprocess as _s`）にも対応する。`obfuscation` には、大量の空白で行の右端の外へ押し出したコード、`eval(function(` の詰め込み、隠した PowerShell（`-EncodedCommand`・`-WindowStyle Hidden`。UTF-16 の base64 も復号して中の URL を見る）も含む。`binding.gyp` のコマンド展開（`<!(…)`）は導入時のスクリプトとして扱う。
@@ -122,5 +133,4 @@ DataDog Security Labs の [Malicious Software Packages Dataset](https://github.c
 ## 限界
 - 静的に読むだけなので、実行時に組み立てる処理（文字列の連結で URL を作る、別のサーバーから本体を取る）は見えにくい。取ってくる処理そのもの（`download_exec`・`chain_rpc`・`hidden_url`）で拾う
 - 比較する版が同じ攻撃で汚染されていると、差分に出ない。`--base` で古い版を指定する
-- 実物の悪性パッケージでの答え合わせはまだしていない（テストは手口をまねた合成のサンプル）【要検証】
 - PyPI の wheel はプラットフォーム別に複数あることがある。`py3-none-any` を優先し、比較する版では同じタグのファイルを選ぶ

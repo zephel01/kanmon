@@ -14,6 +14,7 @@ use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 mod inspect;
+mod malcmd;
 mod web;
 
 #[derive(Parser)]
@@ -21,6 +22,28 @@ mod web;
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum MalCmd {
+    /// `npm:名前@版` / `pypi:名前==版` を照合する。終了コード：0 = 当たり無し、3 = 当たりあり、1 = エラー
+    Check {
+        #[arg(required = true)]
+        targets: Vec<String>,
+        /// 一覧のファイル（既定は kanmond が取得したもの。`<file>.minisig` も要る）
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// 署名の公開鍵（minisign、base64。既定は埋め込み）
+        #[arg(long)]
+        pubkey: Option<String>,
+    },
+    /// 一覧の件数と作成日時
+    Status {
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        pubkey: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -142,6 +165,17 @@ enum Cmd {
         /// この日時の時点で調べたことにする（RFC 3339 か YYYY-MM-DD。過去の事件の振り返り用）
         #[arg(long)]
         as_of: Option<String>,
+        /// 既知の悪性パッケージの一覧（既定は kanmond が取得したもの）。無ければ照合を飛ばす
+        #[arg(long)]
+        mal_file: Option<PathBuf>,
+        /// 一覧の署名の公開鍵（minisign、base64。既定は埋め込み）
+        #[arg(long)]
+        mal_pubkey: Option<String>,
+    },
+    /// 既知の悪性パッケージの一覧（OpenSSF Malicious Packages）と手元で照合する（ネットワークに出ない）
+    Mal {
+        #[command(subcommand)]
+        cmd: MalCmd,
     },
     /// 脅威の履歴とプロセスのつながりをブラウザで見る（127.0.0.1 だけで待ち受ける。読み取り専用）
     Web {
@@ -509,7 +543,35 @@ fn main() -> Result<()> {
                 items.len()
             );
         }
-        Cmd::Inspect { spec, base, file, base_file, eco, detections, json, all, check_deps, as_of } => {
+        Cmd::Mal { cmd } => {
+            let code = match cmd {
+                MalCmd::Check { targets, file, pubkey } => {
+                    malcmd::run_check(&targets, file.as_deref(), pubkey.as_deref())
+                }
+                MalCmd::Status { file, pubkey } => malcmd::run_status(file.as_deref(), pubkey.as_deref()),
+            };
+            match code {
+                Ok(c) => std::process::exit(c),
+                Err(e) => {
+                    eprintln!("エラー: {e:#}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Cmd::Inspect {
+            spec,
+            base,
+            file,
+            base_file,
+            eco,
+            detections,
+            json,
+            all,
+            check_deps,
+            as_of,
+            mal_file,
+            mal_pubkey,
+        } => {
             let as_of = match as_of.as_deref() {
                 None => None,
                 Some(s) => Some(
@@ -533,6 +595,7 @@ fn main() -> Result<()> {
                 all,
                 check_deps,
                 as_of,
+                mal: inspect::load_mal(mal_file.as_deref(), mal_pubkey.as_deref()),
             })?;
             if code != 0 {
                 std::process::exit(code);

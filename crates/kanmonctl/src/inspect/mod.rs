@@ -27,6 +27,40 @@ pub struct Args {
     pub check_deps: bool,
     /// 「いつの時点で調べたことにするか」（過去の事件の振り返り用）。None なら今
     pub as_of: Option<i64>,
+    /// 既知の悪性パッケージの一覧（v0.5.9）。None なら照合しない
+    pub mal: Option<kanmon_core::mal::MalDb>,
+}
+
+/// 一覧を読む。読めなければ理由を表示して None（inspect は続ける）
+pub fn load_mal(file: Option<&Path>, pubkey: Option<&str>) -> Option<kanmon_core::mal::MalDb> {
+    match crate::malcmd::load(file, pubkey) {
+        Ok(db) => {
+            if crate::malcmd::stale(&db, chrono::Utc::now().timestamp()) {
+                eprintln!("注意：悪性パッケージの一覧が 7 日より古いです");
+            }
+            Some(db)
+        }
+        Err(e) => {
+            eprintln!("注意：悪性パッケージの一覧と照合しません（{e:#}）");
+            None
+        }
+    }
+}
+
+fn mal_eco(eco: Ecosystem) -> kanmon_core::mal::Eco {
+    match eco {
+        Ecosystem::Npm => kanmon_core::mal::Eco::Npm,
+        Ecosystem::Pypi => kanmon_core::mal::Eco::Pypi,
+    }
+}
+
+fn mal_finding(h: &kanmon_core::mal::Hit, what: &str) -> Finding {
+    Finding::new(
+        "known_malicious",
+        "OpenSSF Malicious Packages",
+        None,
+        &format!("{what}：{}（{}）", h.id, if h.all_versions { "全版" } else { "この版" }),
+    )
 }
 
 /// 依存が、調べている本体と同じ「家族」か（`typescript` と `@typescript/…`、`foo` と `foo-bar`）。
@@ -52,6 +86,8 @@ pub struct Report {
     pub level: Level,
     pub signals: Vec<kanmon_core::detect::SignalHit>,
     pub findings: Vec<Finding>,
+    /// 既知の悪性パッケージだったので、取得もダウンロードもしていない（v0.5.9）
+    pub skipped_download: bool,
 }
 
 /// 終了コード：0 = warn 未満、2 = warn 以上、3 = critical（1 は実行エラーで main が返す）
@@ -87,10 +123,24 @@ pub fn inspect(a: &Args, fetcher: &dyn fetch::Fetcher, now: i64) -> Result<Repor
     let lim = Limits::default();
     let dets = DetectionSet::load_dir(&a.detections, false)
         .with_context(|| format!("検知ルール {} を読めません", a.detections.display()))?;
+    // 既知の悪性パッケージなら、取得もダウンロードもせずに結果を返す（悪性の中身を手元に持ち込まない）
+    let known = |eco: Ecosystem, meta: Meta, h: kanmon_core::mal::Hit| -> Report {
+        let findings = vec![mal_finding(&h, "本体")];
+        let mut ev = to_event(eco, &meta, &findings);
+        let out = scoring::apply(&mut ev, &dets, &RuleSet::default(), &Thresholds::default());
+        Report { eco, meta, score: out.score, level: out.level, signals: out.signals, findings, skipped_download: true }
+    };
     let (eco, meta, new_bytes, old_bytes) = match (&a.spec, &a.file) {
         (Some(spec), None) => {
             let (eco, name, ver) = parse_spec(spec)?;
+            if let Some(h) = a.mal.as_ref().and_then(|m| m.lookup(mal_eco(eco), &name, ver.as_deref())) {
+                let meta = Meta { name, version: ver.unwrap_or_default(), ..Default::default() };
+                return Ok(known(eco, meta, h));
+            }
             let r = fetch::resolve(fetcher, eco, &name, ver.as_deref(), a.base.as_deref())?;
+            if let Some(h) = a.mal.as_ref().and_then(|m| m.lookup(mal_eco(eco), &r.meta.name, Some(&r.meta.version))) {
+                return Ok(known(eco, r.meta, h));
+            }
             let new = fetch::download(fetcher, &r.target, lim.max_compressed)?;
             let old = match &r.base {
                 Some(b) => Some(fetch::download(fetcher, b, lim.max_compressed)?),
@@ -129,6 +179,17 @@ pub fn inspect(a: &Args, fetcher: &dyn fetch::Fetcher, now: i64) -> Result<Repor
         chain_rpc_suffixes: dets.list("chain_rpc_suffixes"),
     };
     let mut findings = analyze(eco, new.entries, old.map(|o| o.entries), &meta, now, &lists, pre);
+    // 新しく増えた依存が、既知の悪性パッケージ（全版が悪性として載っているもの）か。依存の版は範囲なので名前で見る
+    if let Some(m) = &a.mal {
+        let hits: Vec<Finding> = findings
+            .iter()
+            .filter(|f| f.feature == "new_dependency")
+            .filter_map(|f| {
+                m.lookup(mal_eco(eco), &f.excerpt, None).map(|h| mal_finding(&h, &format!("依存 {}", f.excerpt)))
+            })
+            .collect();
+        findings.extend(hits);
+    }
     // 新しく増えた依存が、出来たばかり・レジストリに無い（取り下げ済み）なら、本体を依存に置く手口を疑う
     let online = a.spec.is_some() || a.check_deps;
     if online {
@@ -161,7 +222,15 @@ pub fn inspect(a: &Args, fetcher: &dyn fetch::Fetcher, now: i64) -> Result<Repor
     }
     let mut ev = to_event(eco, &meta, &findings);
     let out = scoring::apply(&mut ev, &dets, &RuleSet::default(), &Thresholds::default());
-    Ok(Report { eco, meta, score: out.score, level: out.level, signals: out.signals, findings })
+    Ok(Report {
+        eco,
+        meta,
+        score: out.score,
+        level: out.level,
+        signals: out.signals,
+        findings,
+        skipped_download: false,
+    })
 }
 
 pub fn to_json(r: &Report) -> Value {
@@ -172,6 +241,7 @@ pub fn to_json(r: &Report) -> Value {
         "level": r.level.as_str(),
         "signals": r.signals,
         "findings": r.findings,
+        "skipped_download": r.skipped_download,
     })
 }
 
@@ -188,7 +258,9 @@ pub fn render(r: &Report, all: bool) -> String {
         r.score,
         r.level.as_str()
     ));
-    if r.meta.base_version.is_none() {
+    if r.skipped_download {
+        s.push_str("（既知の悪性パッケージの一覧に載っているので、取得もダウンロードもしていません）\n");
+    } else if r.meta.base_version.is_none() {
         s.push_str("（比較する版が無いので、全ファイルを調べました）\n");
     }
     if r.signals.is_empty() {
@@ -293,6 +365,7 @@ mod tests {
             all: false,
             check_deps: false,
             as_of: None,
+            mal: None,
         };
         let r = inspect(&a, &NoNet, 0).unwrap();
         std::fs::remove_dir_all(&d).ok();
@@ -372,6 +445,7 @@ mod tests {
                 line: Some(1),
                 excerpt: "\x1b[31mred".into(),
             }],
+            skipped_download: false,
         };
         let s = render(&r, false);
         assert!(!s.contains('\x1b') && !s.contains('\x07'), "{s:?}");
@@ -399,7 +473,39 @@ mod tests {
             all: false,
             check_deps: false,
             as_of: None,
+            mal: None,
         };
         assert!(inspect(&a, &NoNet, 0).is_err());
+    }
+
+    #[test]
+    fn known_malicious_skips_download() {
+        // NoNet はネットワークに出ようとすると失敗する。一覧に載っていれば取得もダウンロードもしない
+        let db = kanmon_core::mal::MalDb::parse(
+            "KMAL1\t1\t2\nnpm\tevil-pkg\tMAL-2026-1\t*\npypi\tbad-pkg\tMAL-2026-2\tv=1.0.0\n",
+        )
+        .unwrap();
+        let a = Args {
+            spec: Some("npm:evil-pkg@1.2.3".into()),
+            base: None,
+            file: None,
+            base_file: None,
+            eco: None,
+            detections: root().join("detections"),
+            json: false,
+            all: false,
+            check_deps: false,
+            as_of: None,
+            mal: Some(db),
+        };
+        let r = inspect(&a, &NoNet, 0).unwrap();
+        assert_eq!(r.level, Level::Critical);
+        assert!(r.signals.iter().any(|s| s.id == "I26"));
+        assert!(r.findings[0].excerpt.contains("MAL-2026-1"));
+        assert!(r.skipped_download && render(&r, false).contains("ダウンロードもしていません"));
+        // 版で当たらないものは、いつもどおり取得に進む（NoNet なので失敗する）
+        let db2 = kanmon_core::mal::MalDb::parse("KMAL1\t1\t1\npypi\tbad-pkg\tMAL-2026-2\tv=1.0.0\n").unwrap();
+        let a2 = Args { spec: Some("pypi:bad-pkg==1.0.1".into()), mal: Some(db2), ..a };
+        assert!(inspect(&a2, &NoNet, 0).is_err());
     }
 }

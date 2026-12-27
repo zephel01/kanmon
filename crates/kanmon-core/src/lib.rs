@@ -16,6 +16,7 @@ pub mod history;
 pub mod inspect;
 pub mod intel;
 pub mod jsonl;
+pub mod mal;
 pub mod names;
 pub mod netclass;
 pub mod persist;
