@@ -26,7 +26,7 @@
 ### ドキュメント
 - README（日英）を v0.5.14 に合わせて更新：版のバッジ・注記・.deb/.rpm の例、仕組みの図に `kanmonctl try` とコンテナ・一覧のエコシステム・ロックファイルの形式、同梱ルールの数（125 件）、`mal check` の新しい書き方、guard の uv の予定、既知の限界（guard が止められないもの、一覧に載るまでの間）、ロードマップ（ツールのプラグインの順番）、Issue・PR についての案内
 - 設計書のロードマップに v0.5.14 と「9. ツールのプラグイン」を追記
-- `.github/scripts/__pycache__` を誤って含めていたので消し、`.gitignore` に `__pycache__/` を足した
+- `.github/scripts/__pycache__`・`tools/mal-data/__pycache__` を誤って含めていたので消し、`.gitignore` に `__pycache__/` を足した
 
 ## [0.5.14] - 2026-12-28
 ### 追加
