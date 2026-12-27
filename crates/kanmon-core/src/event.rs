@@ -80,6 +80,53 @@ pub struct PackageField {
     pub type_: String,
 }
 
+/// モデルの検査の所見 1 件（`kanmon.model.findings[]`）
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ModelFinding {
+    pub severity: String,
+    pub check: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+}
+
+/// モデルを落としたとみられるプロセス（直前にモデルの配布元へつないだもの。最善の努力）
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct DownloadedBy {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parent_chain: Vec<String>,
+    /// つないだ先（huggingface.co 等）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub domain: String,
+}
+
+/// ローカル LLM のモデルの検査（`kanmon.model.*`、v0.5.11）
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ModelFacts {
+    /// CRITICAL / WARN / OK / error / unscanned
+    pub verdict: String,
+    /// WARN 以上の所見の check の ID
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<String>,
+    /// 重い順の所見（上位 5 件）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<ModelFinding>,
+    /// hf_cache / ollama / ollama_template / lmstudio / llamacpp / custom
+    pub source: String,
+    /// Hugging Face の owner/name か、Ollama のモデル名
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auditor_version: Option<String>,
+    /// 検査できなかった理由（verdict が error / unscanned のとき）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloaded_by: Option<DownloadedBy>,
+}
+
 /// kanmon guard の判定（`kanmon.guard.*`、v0.5.10）
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct GuardFacts {
@@ -387,6 +434,12 @@ pub struct KanmonInfo {
     /// kanmon guard の判定（`network.kind = package` / `guard`）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard: Option<GuardFacts>,
+    /// ローカル LLM のモデルの検査（`network.kind = model`、v0.5.11）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelFacts>,
+    /// 危険（CRITICAL・WARN）と判定したモデルがある間（判定から `[model] alert_days` 日）。M4・M5 の前提
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_alert_active: bool,
 }
 
 /// プロセスごとの「いつもの形」との違い（`kanmon.profile.*`）。学習期間中は記録するだけで、違いは立てない

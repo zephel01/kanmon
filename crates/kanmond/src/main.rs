@@ -26,6 +26,7 @@ mod guardlink;
 mod identity;
 mod logfile;
 mod maldata;
+mod modelwatch;
 mod monitor;
 mod notify;
 mod persistwatch;

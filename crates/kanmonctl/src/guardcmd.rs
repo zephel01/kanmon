@@ -282,7 +282,12 @@ pub fn run_setup(port: u16, npm: bool, pip: bool, dry_run: bool) -> Result<i32> 
         Err(e) => println!("注意：{e:#}。guard が動くまで npm・pip は取得できません"),
     }
     if !dry_run {
-        println!("迂回の見張り（G1・G2）を使うには、kanmond の設定の [guard] enabled = true にして再起動してください");
+        match kanmond_guard_enabled() {
+            Some(true) => println!("kanmond は迂回の見張り（G1・G2）を有効にしています"),
+            _ => println!(
+                "迂回の見張り（G1・G2）を使うには、kanmond の設定の [guard] enabled = true にして再起動してください"
+            ),
+        }
         println!("uv は v0.5.10 では guard の対象外です（uv.lock に代理の URL が残るため）");
     }
     Ok(0)
@@ -301,6 +306,14 @@ fn report_change(p: &Path, old: &str, new: &str, dry_run: bool) -> Result<()> {
     write_file(p, new)?;
     println!("{}：guard に向けました（控え {}）", p.display(), backup_path(p).display());
     Ok(())
+}
+
+/// kanmond が `[guard] enabled = true` で動いているか（状態ソケットに聞く。聞けなければ None）
+fn kanmond_guard_enabled() -> Option<bool> {
+    let sock = if cfg!(target_os = "macos") { "/var/run/kanmond.sock" } else { "/run/kanmon/kanmond.sock" };
+    let out = crate::web::socket_call(Path::new(sock), &serde_json::json!({"cmd": "status"})).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&out).ok()?;
+    Some(v.get("guard_enabled").and_then(serde_json::Value::as_bool).unwrap_or(false))
 }
 
 pub fn run_remove() -> Result<i32> {
@@ -331,7 +344,9 @@ pub fn run_remove() -> Result<i32> {
     if changed == 0 {
         println!("guard に向けた行はありませんでした");
     }
-    println!("kanmond の [guard] enabled = true にしていれば、false に戻してください（G1・G2 が出ます）");
+    if kanmond_guard_enabled() == Some(true) {
+        println!("kanmond の [guard] enabled = true を false に戻してください（このままでは G1・G2 が出ます）");
+    }
     Ok(0)
 }
 

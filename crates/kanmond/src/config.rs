@@ -55,6 +55,48 @@ pub struct Config {
     pub mal: MalCfg,
     /// kanmon guard（手元のレジストリの代理、v0.5.10）との連携
     pub guard: GuardCfg,
+    /// ローカル LLM のモデルの検査（hf-model-audit を呼ぶ、v0.5.11）
+    pub model: ModelCfg,
+}
+
+/// ローカル LLM のモデルの検査。モデルの置き場を見張り、新しい GGUF・Ollama のモデルを、
+/// ファイルの持ち主のユーザーで hf-model-audit に調べさせる（root では動かさない）
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelCfg {
+    pub enabled: bool,
+    /// hf-model-audit の場所。空なら持ち主の ~/.local/bin・/opt/homebrew/bin・/usr/local/bin・/usr/bin から探す
+    pub auditor: String,
+    /// 追加で見張る場所（`~/` は各ユーザーのホーム）
+    pub roots: Vec<String>,
+    /// 置き場を見る間隔（秒）
+    pub interval_s: u64,
+    /// 最後の更新からこの秒数たち、2 回続けて大きさが変わらなければ書き込みが落ち着いたとみなす
+    pub settle_s: u64,
+    /// hf-model-audit の --tail-limit
+    pub tail_limit: String,
+    /// 1 件の上限（秒）
+    pub timeout_s: u64,
+    /// 調べ直す間隔（日。0 で hf-model-audit の版が上がったときだけ）
+    pub rescan_days: u64,
+    /// 危険と判定したモデルがある間（M4・M5 の前提）の長さ（日）
+    pub alert_days: u64,
+}
+
+impl Default for ModelCfg {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auditor: String::new(),
+            roots: vec![],
+            interval_s: 300,
+            settle_s: 120,
+            tail_limit: "512M".into(),
+            timeout_s: 900,
+            rescan_days: 7,
+            alert_days: 7,
+        }
+    }
 }
 
 /// kanmon guard との連携。guard 本体の設定（クールダウン等）は kanmon-guard の起動引数で決める
@@ -530,6 +572,7 @@ impl Default for Config {
             asn: AsnCfg::default(),
             mal: MalCfg::default(),
             guard: GuardCfg::default(),
+            model: ModelCfg::default(),
         }
     }
 }

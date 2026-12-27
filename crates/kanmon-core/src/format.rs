@@ -40,6 +40,7 @@ fn kind_label(kind: &str) -> &str {
         "persistence" => "居座り（自動実行）",
         "package" => "パッケージの取得（kanmon guard）",
         "guard" => "kanmon guard の一時的な素通し",
+        "model" => "ローカル LLM のモデルの検査",
         _ => kind,
     }
 }
@@ -268,7 +269,66 @@ fn guard_text(v: &Value, level: &str, score: i64) -> (String, String) {
     (title, lines.join("\n"))
 }
 
+/// モデルの検査（`network.kind = model`）の文
+fn model_text(v: &Value, level: &str, score: i64) -> (String, String) {
+    let verdict = s(v, "kanmon.model.verdict").unwrap_or("");
+    let name = s(v, "kanmon.model.repo")
+        .map(str::to_string)
+        .or_else(|| s(v, "file.path").map(|p| p.rsplit('/').next().unwrap_or(p).to_string()))
+        .unwrap_or_else(|| "?".into());
+    let what = match verdict {
+        "CRITICAL" => format!("モデル {name} に危険な中身"),
+        "WARN" => format!("モデル {name} に要確認の中身"),
+        "OK" => format!("モデル {name} を検査（問題なし）"),
+        _ => format!("モデル {name} を検査できなかった"),
+    };
+    let title = format!("kanmon {} {}点: {what}", level.to_uppercase(), score);
+    let mut lines = vec![format!("【理由】合計 {score} 点（{level}）")];
+    if let Some(sigs) = get_path(v, "kanmon.signals").and_then(|x| x.as_array()) {
+        for h in sigs {
+            let desc = h["description"].as_str().filter(|d| !d.is_empty()).or(h["name"].as_str()).unwrap_or("?");
+            lines.push(format!("・{desc}（{:+}）", h["points"].as_i64().unwrap_or(0)));
+        }
+    }
+    lines.push(String::new());
+    lines.push(format!("【内容】{what}"));
+    if let Some(p) = s(v, "file.path") {
+        lines.push(format!("  ファイル: {p}"));
+    }
+    if let Some(fs) = get_path(v, "kanmon.model.findings").and_then(|x| x.as_array()) {
+        for f in fs {
+            lines.push(format!(
+                "  {} {}：{}",
+                f["severity"].as_str().unwrap_or(""),
+                f["check"].as_str().unwrap_or(""),
+                f["title"].as_str().unwrap_or("")
+            ));
+        }
+    }
+    if let Some(e) = s(v, "kanmon.model.error").filter(|e| !e.is_empty()) {
+        lines.push(format!("  理由: {e}"));
+    }
+    if let Some(d) = s(v, "kanmon.model.downloaded_by.name") {
+        lines.push(format!(
+            "  落としたとみられるプロセス: {d}（{}）",
+            s(v, "kanmon.model.downloaded_by.domain").unwrap_or("")
+        ));
+    }
+    if matches!(verdict, "CRITICAL" | "WARN") {
+        lines.push("  ※ このモデルを読み込まないでください。消す前にファイルとログを残し、hf-model-audit の docs（インシデント対応）に従ってください".into());
+    }
+    if let Some(ts) = s(v, "@timestamp") {
+        lines.push(format!("【時刻】{ts}  id {}", s(v, "event.id").unwrap_or("?")));
+    }
+    (title, lines.join("\n"))
+}
+
 pub fn alert_text(v: &Value) -> (String, String) {
+    if s(v, "network.kind") == Some("model") {
+        let level = s(v, "kanmon.level").unwrap_or("info");
+        let score = get_path(v, "kanmon.score").and_then(|x| x.as_i64()).unwrap_or(0);
+        return model_text(v, level, score);
+    }
     if matches!(s(v, "network.kind"), Some("package" | "guard")) {
         let level = s(v, "kanmon.level").unwrap_or("info");
         let score = get_path(v, "kanmon.score").and_then(|x| x.as_i64()).unwrap_or(0);
