@@ -465,6 +465,23 @@ else
   echo "  （minisign が無いので AA は飛ばす）"
 fi
 
+echo "[AB] kanmonctl try：ネットワークを切ったコンテナで導入を試す。postinstall がおとりを読み・外へつなぎ・.bashrc に書くと危険（3）、スクリプトの無いものは OK（0）"
+if command -v docker >/dev/null && docker info >/dev/null 2>&1 && command -v npm >/dev/null; then
+  AB="$W/ab"; mkdir -p "$AB/reg" "$AB/p1" "$AB/p2"
+  python3 "$ROOT/tests/harness/fake_npm_registry.py" "$AB/reg" 18875 &
+  ABR=$!
+  sleep 1
+  for d in p1 p2; do echo "registry=http://127.0.0.1:18875/" > "$AB/$d/.npmrc"; done
+  rc=0; (cd "$AB/p1" && HOME="$AB" "$KANMONCTL" try --json npm install kg-evil > "$W/ab-evil.json" 2> "$W/ab-evil.err") || rc=$?
+  echo "$rc" > "$W/ab-evil-exit.txt"
+  rc=0; (cd "$AB/p2" && HOME="$AB" "$KANMONCTL" try --json npm install kg-ok > "$W/ab-ok.json" 2> "$W/ab-ok.err") || rc=$?
+  echo "$rc" > "$W/ab-ok-exit.txt"
+  kill $ABR 2>/dev/null || true
+  echo ran > "$W/ab-ran.txt"
+else
+  echo "  （docker・npm が無いか、docker が動いていないので AB は飛ばす）"
+fi
+
 kill $D; wait $D 2>/dev/null || true
 sleep 0.5
 
@@ -688,6 +705,24 @@ if os.path.exists(wd("aa-ran.txt")):
     check("AA: kanmonctl lock check がフォルダをたどり、悪性ありで終了コード 3",
           open(wd("aa-check-exit.txt")).read().strip() == "3" and len(rows) == 4
           and any(r.get("hits") for r in rows if r["path"].endswith("/a/package-lock.json")))
+
+if os.path.exists(wd("ab-ran.txt")):
+    def jload(n):
+        try:
+            return json.loads(open(wd(n)).read().strip().splitlines()[-1])
+        except Exception:
+            return {}
+    ev_ = jload("ab-evil.json")
+    kinds = {f["kind"] for f in ev_.get("findings", [])}
+    check("AB: postinstall がおとりを読み・外へつなぎ・.bashrc に書くと危険（終了コード 3）",
+          open(wd("ab-evil-exit.txt")).read().strip() == "3" and ev_.get("verdict") == "danger"
+          and {"connect", "secret", "persist", "script"} <= kinds)
+    check("AB: 危険の所見に、親の並び（node ← sh ← node）と、スクリプトを動かしたパッケージ名が付く",
+          any(f["kind"] == "secret" and f["chain"][:3] == ["node", "sh", "node"] for f in ev_.get("findings", []))
+          and any("kg-evil" in s for s in ev_.get("scripts", [])))
+    ok_ = jload("ab-ok.json")
+    check("AB: スクリプトの無いパッケージは OK（終了コード 0）",
+          open(wd("ab-ok-exit.txt")).read().strip() == "0" and ok_.get("verdict") == "ok" and not ok_.get("findings"))
 
 if os.path.exists(wd("z-ran.txt")):
     zm = {os.path.basename(e["file"]["path"]): e for e in find(lambda e: e["network"]["kind"] == "model")}

@@ -30,6 +30,7 @@ pub mod rules;
 pub mod scoring;
 #[cfg(feature = "sqlite")]
 pub mod store;
+pub mod tryrun;
 pub mod volume;
 pub mod wire;
 

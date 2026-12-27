@@ -289,8 +289,23 @@ pub fn run_setup(port: u16, npm: bool, pip: bool, dry_run: bool) -> Result<i32> 
             ),
         }
         println!("uv は v0.5.10 では guard の対象外です（uv.lock に代理の URL が残るため）");
+        // 導入時のスクリプトを普段は止めておく案内（設定は変えない。v0.5.13）
+        let npmrc = std::fs::read_to_string(h.join(".npmrc")).unwrap_or_default();
+        if npm && !ignores_scripts(&npmrc) {
+            println!();
+            println!("普段は導入時のスクリプト（postinstall 等）を止めておくと、入れるだけでは何も動きません：");
+            println!("  npm config set ignore-scripts true");
+            println!(
+                "（pnpm 10 は既定で止めます。スクリプトが要るパッケージは kanmonctl try で試してから許してください）"
+            );
+        }
     }
     Ok(0)
+}
+
+/// ~/.npmrc で導入時のスクリプトを止めているか（`ignore-scripts=true`）
+pub fn ignores_scripts(npmrc: &str) -> bool {
+    npmrc.lines().filter_map(kv).any(|(k, v)| k == "ignore-scripts" && v.trim().eq_ignore_ascii_case("true"))
 }
 
 fn report_change(p: &Path, old: &str, new: &str, dry_run: bool) -> Result<()> {
@@ -519,5 +534,13 @@ mod tests {
         backup_once(&p).unwrap();
         assert_eq!(std::fs::read_to_string(backup_path(&p)).unwrap(), "a\n");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn ignore_scripts_flag() {
+        assert!(ignores_scripts("registry=http://127.0.0.1:18873/npm/\nignore-scripts=true\n"));
+        assert!(ignores_scripts("ignore-scripts = TRUE"));
+        assert!(!ignores_scripts("ignore-scripts=false\n"));
+        assert!(!ignores_scripts("; ignore-scripts=true\n"));
     }
 }
