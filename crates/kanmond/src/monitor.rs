@@ -359,7 +359,62 @@ impl Monitor {
                 logln!("tick エラー: {e:#}");
             }
             self.housekeeping();
-            std::thread::sleep(Duration::from_millis(self.cfg.interval_ms));
+            self.wait_tick();
+        }
+    }
+
+    /// 次の走査まで待つ。待つ間に kanmon guard の判定が届いたら、すぐに頼んだプロセスを探す
+    /// （npm は 1 秒足らずで終わるので、次の走査を待つと接続もプロセスも消えている）
+    fn wait_tick(&mut self) {
+        let deadline = Instant::now() + Duration::from_millis(self.cfg.interval_ms);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            let got = self.guard_rx.as_ref().map(|rx| rx.recv_timeout(left));
+            match got {
+                Some(Ok(m)) => self.guard_fast(m),
+                Some(Err(std::sync::mpsc::RecvTimeoutError::Timeout)) => return,
+                _ => {
+                    std::thread::sleep(left);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// 届いた判定の送信元ポートを、その場で接続の一覧から探し、プロセスの情報を取っておく
+    fn guard_fast(&mut self, m: kanmon_core::guard::GuardMsg) {
+        if let kanmon_core::guard::GuardMsg::Decision { client_port: Some(port), .. } = &m {
+            if !self.guard_ports.contains_key(port) {
+                if let Ok(socks) = self.collector.snapshot() {
+                    self.remember_guard_clients(&socks);
+                }
+            }
+        }
+        self.guard_pending.push((m, Instant::now()));
+    }
+
+    /// guard へつないだ接続の送信元ポート → プロセスを覚える（プロセスが判定の届く前に終わることがあるので、
+    /// 見えたときに情報を取っておく。30 秒で忘れる）
+    fn remember_guard_clients(&mut self, socks: &[Sock]) {
+        let gp = self.cfg.guard.port;
+        let now = Instant::now();
+        let now_s = Utc::now().timestamp();
+        for s in socks {
+            if let (crate::sockets::Proto::Tcp, Some(r), Some(pid)) = (s.proto, s.remote, s.pid) {
+                if r.port() == gp && r.ip().is_loopback() && s.local.ip().is_loopback() && pid != self.self_pid {
+                    let fresh = self.guard_ports.get(&s.local.port()).is_some_and(|(p, _)| p.pid == Some(pid));
+                    if fresh {
+                        if let Some(x) = self.guard_ports.get_mut(&s.local.port()) {
+                            x.1 = now;
+                        }
+                    } else if let Ok(Some((p, _))) = self.process_info(pid, s.uid, now_s) {
+                        self.guard_ports.insert(s.local.port(), (p, now));
+                    }
+                }
+            }
         }
     }
 
@@ -1509,24 +1564,8 @@ impl Monitor {
         if self.guard_rx.is_none() {
             return;
         }
-        let gp = self.cfg.guard.port;
         let now = Instant::now();
-        let now_s = Utc::now().timestamp();
-        for s in socks {
-            if let (crate::sockets::Proto::Tcp, Some(r), Some(pid)) = (s.proto, s.remote, s.pid) {
-                if r.port() == gp && r.ip().is_loopback() && s.local.ip().is_loopback() && pid != self.self_pid {
-                    // プロセスが判定の届く前に終わることがある（npm は取り終えるとすぐ終わる）ので、見えたときに情報を取っておく
-                    let fresh = self.guard_ports.get(&s.local.port()).is_some_and(|(p, _)| p.pid == Some(pid));
-                    if fresh {
-                        if let Some(x) = self.guard_ports.get_mut(&s.local.port()) {
-                            x.1 = now;
-                        }
-                    } else if let Ok(Some((p, _))) = self.process_info(pid, s.uid, now_s) {
-                        self.guard_ports.insert(s.local.port(), (p, now));
-                    }
-                }
-            }
-        }
+        self.remember_guard_clients(socks);
         self.guard_ports.retain(|_, (_, t)| t.elapsed() < Duration::from_secs(30));
         let mut msgs = std::mem::take(&mut self.guard_pending);
         if let Some(rx) = &self.guard_rx {
