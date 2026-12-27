@@ -15,7 +15,13 @@
   - 検証に失敗したものは、実行ファイルが同じでも 10 分ごとに調べ直す（バンドルの中だけが変わる場合に気づくため）
   - ad-hoc 署名は、データだけの変更でも ad-hoc のまま扱う（軽い状態に替えて点を逃がさない）
 - CI は main への push と PR だけで走らせる（同じコミットの二重の実行をやめる。手動の起動もできる）
-- CI のジョブが、GitHub の macOS（arm64）のランナーが付かずに取り消されたとき（ステップが 0 のまま cancelled）、そのジョブだけを自動で再実行する（`ci-retry.yml`・`.github/scripts/ci_retry.py`、2 回まで）。それでも付かなければ、同じブランチで macOS を Intel（`macos-15-intel`）に替えて macOS のジョブだけを起動し直す。本物のテストの失敗は再実行しない。各ジョブに `timeout-minutes` を付けた
+- CI を組み直し、Mac を取りに行く回数を減らす（GitHub の macOS arm64 のランナーが混んでいて、ジョブがランナーに受け取られないまま約 15 分で取り消されていた）
+  - macOS のジョブを 1 つにまとめ（Rust のテスト → Kanmon.app のビルド）、Linux のジョブが通ってから動かす
+  - 文書（.md・docs/）だけの変更では macOS のジョブを `if` で飛ばす（`paths-ignore` は必須のチェックが残るので使わない）
+  - macOS 専用のコードの clippy を Linux でも走らせる（`--target aarch64-apple-darwin`、C は何もしないコンパイラで通す）
+  - 同じ PR への新しい push で、古い実行を取り消す（concurrency）
+  - ランナーが付かずに取り消されたとき（注記の "not acquired by Runner" で確かめる）、失敗したジョブを `rerun-failed-jobs` でまとめて再実行する（`ci-retry.yml`、3 回目まで）。本物の失敗があるときはしない
+  - 手動起動で macOS の種類を選べる（急ぐときだけ `macos-15-intel`。Intel で通っても arm64 の確認にはならない）
 
 ## [0.5.14] - 2026-12-28
 ### 追加
