@@ -5,7 +5,7 @@
 **A per-process network monitor for macOS and Linux that you can teach new attack patterns yourself**
 
 [![CI](https://github.com/zephel01/kanmon/actions/workflows/ci.yml/badge.svg)](https://github.com/zephel01/kanmon/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.4.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.5.14-blue)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)
 ![Rust](https://img.shields.io/badge/rust-1.88%2B-orange)
@@ -30,7 +30,7 @@ It then alerts you on suspicious traffic and **explains why** it flagged it. Det
 </p>
 
 > [!NOTE]
-> The current release (v0.3) **observes and alerts only**. It does not block yet; blocking is the next milestone.
+> The current release (v0.5) **observes and alerts only** for network traffic; it does not block connections yet. Package downloads are the exception: with kanmon guard, npm and pip installs can be stopped before they happen.
 > Documentation beyond this page is currently in Japanese.
 
 ## Features
@@ -68,8 +68,8 @@ Updates never overwrite your config. Since v0.5.6 the default log rotation is da
 
 Linux packages (.deb / .rpm) from the [releases](https://github.com/zephel01/kanmon/releases). They do not start the service automatically; review the config first, then enable it:
 ```bash
-sudo apt install ./kanmon_0.4.0-1_amd64.deb        # Debian 12, Ubuntu 22.04 and later
-sudo dnf install ./kanmon-0.4.0-1.x86_64.rpm       # Fedora, RHEL 9 family
+sudo apt install ./kanmon_0.5.14-1_amd64.deb        # Debian 12, Ubuntu 22.04 and later
+sudo dnf install ./kanmon-0.5.14-1.x86_64.rpm       # Fedora, RHEL 9 family
 sudo systemctl enable --now kanmond
 ```
 Files: `/usr/sbin/kanmond`, `/usr/bin/kanmonctl`, config and rules in `/etc/kanmon` (your edits survive updates).
@@ -127,17 +127,20 @@ flowchart LR
     IN["inspect<br/>package update diff"]
     MC["mal check<br/>known malicious packages"]
     LC["lock check<br/>lockfiles"]
+    TR["try<br/>try an install in a container"]
     WB["web<br/>history, process tree<br/>127.0.0.1 only"]
   end
-  MP --> MS[("List<br/>stored locally")]
+  MP --> MS[("List<br/>stored locally<br/>6 ecosystems")]
   MS --> IN
   MS --> MC
   MS --> LC
-  LF[("Lockfiles in<br/>work folders")] -. "read only" .-> F
+  LF[("Lockfiles in<br/>work folders<br/>10 formats")] -. "read only, re-checked on list updates" .-> F
   MS --> F
   PM["npm, pip"] --> GD["kanmon guard<br/>registry proxy<br/>127.0.0.1 only, own user"]
   MS --> GD
   GD -- "decision and source port" --> F
+  TR -- "fetch locally, no scripts run" --> PM
+  TR --> CT["Container<br/>no network, decoys<br/>recorded with strace"]
   MD[("Model folders<br/>HF, Ollama, LM Studio")] -. "names and sizes only" .-> F
   F -- "as the file owner" --> HA["hf-model-audit<br/>(separate tool)"]
   D --> IN
@@ -147,6 +150,8 @@ flowchart LR
 - `kanmonctl inspect` runs separately from kanmond and checks the diff it downloads from PyPI or npm with the same rule format (`70-inspect.yaml`). A version on the known-malicious list is marked critical without fetching or downloading it
 - `kanmonctl web` reads history from the status socket and shows it in your browser (read-only)
 - kanmon guard runs as a separate process under its own unprivileged user. It sends each decision to kanmond, which finds the requesting process and its parents from the source port
+- `kanmonctl try` fetches packages locally (through the guard if you set it up) and runs only the install scripts inside a network-less container, recording what they do. It refuses to run without a container runtime
+- The malicious list covers six ecosystems: npm, PyPI, RubyGems, Go, crates.io and Packagist. Lines for unknown ecosystems are skipped, so older kanmon versions keep working as the list grows
 
 ## Example rule
 ```yaml
@@ -162,7 +167,7 @@ detections:
         - { field: process.parent_chain, op: in, value: [npm, pip, pip3, uv, cargo] }
         - { field: process.name, op: in, value: [sh, bash, curl, wget] }
 ```
-109 rules ship by default: general techniques (S1–S18), developer-targeted ones (D1–D12: remote-access tools, tunnels, exposed dev servers, network activity during package installs, exfiltration-friendly services, AI CLIs talking to unofficial endpoints, blockchain RPC endpoints, and more), DNS tampering (N1–N6: hosts file edits, resolver changes, DoH cross-check, and more), upload volume (V1–V9), persistence (P1–P7, PW), persistence-then-send correlation (C1, C2), deviation from the usual pattern (A1–A5), destination network type (R1, R2) and package update inspection (I1–I25, IC1–IC6). The rule syntax and the full list of fields rules can use are documented in [docs/detections.md](docs/detections.md) (Japanese).
+125 rules ship by default: general techniques (S1–S18), developer-targeted ones (D1–D12: remote-access tools, tunnels, exposed dev servers, network activity during package installs, exfiltration-friendly services, AI CLIs talking to unofficial endpoints, blockchain RPC endpoints, and more), DNS tampering (N1–N6: hosts file edits, resolver changes, DoH cross-check, and more), upload volume (V1–V9), persistence (P1–P7, PW), persistence-then-send correlation (C1, C2), deviation from the usual pattern (A1–A5), destination network type (R1, R2), package update inspection (I1–I26, IC1–IC6), kanmon guard (G1–G5), model checks (M1–M5) and lockfile checks (L1–L4). The rule syntax and the full list of fields rules can use are documented in [docs/detections.md](docs/detections.md) (Japanese).
 
 ## Check Python startup hooks (.pth)
 As the November 2026 agent-framework compromise on PyPI showed, a single line in a `.pth` file runs code every time Python starts. List the ones on your machine (read-only):
@@ -180,6 +185,7 @@ kanmonctl inspect --file ./pkg-1.1.whl --base-file ./pkg-1.0.whl --detections �
 
 # Check against the known-malicious list (OpenSSF Malicious Packages) only, no network
 kanmonctl mal check npm:name@version pypi:name==version   # exit 0 = not listed, 3 = listed
+kanmonctl mal check gem:name@version go:module@vX.Y.Z cargo:name@version composer:vendor/name@version
 kanmonctl mal status                                       # count, build time, signature check
 ```
 It downloads the given version and the previous one from the registry (PyPI or npm), verifies their hashes, and reads only what was added. Exit code is 2 for warn and 3 for critical, so it can gate CI or an update. kanmond fetches the list daily and checks its signature before storing it ([docs/mal-data.md](docs/mal-data.md), Japanese). A single trait scores low; combinations such as "runs automatically + sends somewhere" score high. Details (Japanese): [docs/inspect.md](docs/inspect.md).
@@ -191,7 +197,7 @@ kanmonctl guard status           # running?, list size, your settings
 sudo kanmonctl guard pause 15m   # temporary pass-through when you are in a hurry (max 60 min; the malicious list and hashes still apply)
 kanmonctl guard remove           # restore the previous values
 ```
-The guard removes blocked versions from package metadata and moves `latest` to the newest remaining version. Even when a lockfile pins a version, it judges the tarball or file again before handing it over and checks it against the hash the registry recorded. Lockfiles keep `registry.npmjs.org` as the source. Blocks (G3, G3m), malicious versions removed from metadata (G5) and pass-through (G4) show up in alerts and history. With `[guard] enabled = true` in kanmond's settings, connecting to the registry directly (G1) and changes to the configured registry (G2) are reported too. uv is not covered in v0.5.10. Details (Japanese): [docs/guard.md](docs/guard.md).
+The guard removes blocked versions from package metadata and moves `latest` to the newest remaining version. Even when a lockfile pins a version, it judges the tarball or file again before handing it over and checks it against the hash the registry recorded. Lockfiles keep `registry.npmjs.org` as the source. Blocks (G3, G3m), malicious versions removed from metadata (G5) and pass-through (G4) show up in alerts and history. With `[guard] enabled = true` in kanmond's settings, connecting to the registry directly (G1) and changes to the configured registry (G2) are reported too. uv is not covered yet (planned for v0.5.15, using uv's proxy-index so that uv.lock keeps the original URLs). Details (Japanese): [docs/guard.md](docs/guard.md).
 
 ## Check local LLM models
 ```bash
@@ -214,7 +220,7 @@ Packages are fetched on the host without running any scripts; only the install r
 kanmonctl lock check ~/works          # check lockfiles under a folder against the malicious list (no sudo)
 sudo kanmonctl lock list              # lockfiles kanmond has checked and the results
 ```
-kanmond walks `[lock] roots` (or `[persistence] roots` when empty) up to depth 6 and re-checks a lockfile when it changes and whenever the malicious list is updated. A pinned malicious version is reported as L1 (critical); git sources and other hosts as L2. It never descends into `node_modules`, `.git` or virtual environments. Details (Japanese): [docs/lockfile.md](docs/lockfile.md).
+kanmond walks `[lock] roots` (or `[persistence] roots` when empty) up to depth 6 and re-checks a lockfile when it changes and whenever the malicious list is updated. A pinned malicious version is reported as L1 (critical); git sources and other hosts as L2. It never descends into `node_modules`, `.git`, virtual environments or `vendor`. Supported: package-lock, pnpm-lock, yarn.lock, uv.lock, poetry.lock, requirements, Gemfile.lock, go.sum, Cargo.lock and composer.lock. Details (Japanese): [docs/lockfile.md](docs/lockfile.md).
 
 ## View history in the browser
 ```bash
@@ -251,16 +257,29 @@ Equal values get equal tokens (`IP-1`, `host-1`, `USER-1`, …). Loopback and do
 - [x] Local LLM model checks (scan new GGUF files and templates with hf-model-audit and link them to network activity)
 - [x] Lockfile checks (package-lock, pnpm-lock, yarn.lock, uv.lock, poetry.lock, requirements; re-checked when the list updates)
 - [x] Try before you install (`kanmonctl try`: run an install in a network-less container; npm, pip, uv)
+- [x] Malicious list and lockfile checks for RubyGems, Go, crates.io and Packagist (v0.5.14)
+- [ ] uv support in kanmon guard (planned for v0.5.15)
+- [ ] AI agent skills and MCP servers: inventory, re-scan on every update (via agent-files-audit), detection of MCP server connections and child processes (planned for v0.5.16)
+- [ ] Editor extensions (VS Code, Cursor, Open VSX): check installed extensions against the public removal and malicious lists (planned for v0.5.17)
+- [ ] Web server rules (PHP, WordPress): shells spawned by web server processes, unusual destinations, new .php files in the document root (planned for v0.5.18)
+- [ ] Browser extensions: check installed extensions against reported malicious IDs (planned for v0.5.19)
+- [ ] kanmon guard for RubyGems, the NuGet list, guards for crates.io, Go and Composer, container images
 - [ ] Newly-registered-domain feeds, syslog / SIEM integration
+
+The order is based on how many malicious items have been found, whether installing alone runs code, and how many people use the tool. Version numbers are plans and may change.
 
 ## Known limitations
 - **Polling-based**: connections shorter than the poll interval (500 ms by default) can be missed
 - Domain names come from observed DNS responses and TLS SNI, so **some connections stay unnamed** (QUIC, ECH-hidden SNI, names resolved before kanmon started, apps doing their own DNS over HTTPS)
 - An attacker with root can disable kanmon. Configure `heartbeat_url` so an outside service notices when it stops
 - Traffic in other network namespaces (containers) is not covered
+- kanmon guard does not open TLS, so it cannot stop tools that ignore the configured registry or fetches from a registry named directly (with `[guard] enabled = true`, direct connections are reported as G1)
+- A package appears on the known-malicious list only after it is reported. For freshly published packages, the guard's waiting period (3 days by default) and `kanmonctl try` fill the gap
 
-## Contributing & security
-- Issues and PRs are welcome. Tests must only target RFC 5737 documentation addresses, localhost, or hosts you own
+## Issues and pull requests
+- False-positive reports are especially welcome. Attaching a log from `kanmonctl export` (IPs and names masked) helps a lot
+- Telling us about lockfile formats that are not read yet, or tools you would like covered (where their settings live and in what format), is already a big help. Lockfile parsers are pure functions per format, so one test sample is enough to verify a new one
+- Development rules are in [CLAUDE.md](CLAUDE.md) (Japanese): tests must only target RFC 5737 documentation addresses, localhost or hosts you own; rule changes need replay samples. Attack code is not accepted
 - Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md)
 
 ## License
