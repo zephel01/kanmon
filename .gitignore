@@ -13,3 +13,4 @@ _OUTPUTS/
 macos/build/
 macos/KanmonBar/.build/
 /dist/
+__pycache__/
