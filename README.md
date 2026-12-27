@@ -95,6 +95,7 @@ flowchart LR
   subgraph ext["外のデータ（https のみ）"]
     TI["脅威インテル<br/>Feodo・Spamhaus DROP<br/>1 日ごと"]
     AS["AS のデータ<br/>kanmon-data の Release<br/>週 1 回・SHA-256 照合"]
+    MP["悪性パッケージの一覧<br/>kanmon-data の Release<br/>毎日・署名を確認"]
   end
   subgraph collect["収集（kanmond、読むだけ）"]
     S["ソケット一覧<br/>Linux: /proc/net<br/>macOS: lsof"]
@@ -121,11 +122,23 @@ flowchart LR
   F --> D --> O["点数 → レベル"]
   R --> O
   O --> N["通知<br/>ダイアログ / D-Bus / ntfy<br/>Webhook（JSON・Slack・Discord）"]
-  O --> L["保存<br/>JSONL（ECS 互換）/ SQLite"]
+  O --> L["保存<br/>JSONL（ECS 互換・日付ごと gzip）/ SQLite"]
   O --> M["状態ソケット<br/>メニューバー / kanmonctl status"]
   L -. "kanmonctl replay" .-> D
+  subgraph tool["手元で調べる（kanmonctl、sudo 不要）"]
+    IN["inspect<br/>パッケージの更新の差分"]
+    MC["mal check<br/>既知の悪性パッケージと照合"]
+    WB["web<br/>履歴・プロセスのつながり<br/>127.0.0.1 だけ"]
+  end
+  MP --> MS[("一覧<br/>手元に保存")]
+  MS --> IN
+  MS --> MC
+  D --> IN
+  M --> WB
 ```
-`kanmonctl inspect`（パッケージの更新の検査）は kanmond とは別に動き、PyPI・npm から取った差分を同じ検知ルールの書き方（`70-inspect.yaml`）で調べます。
+- kanmond は外のデータを https で取り、署名や SHA-256 を確かめてから使います。パッケージの名前や通信の記録を外に送ることはありません
+- `kanmonctl inspect` は kanmond とは別に動き、PyPI・npm から取った差分を同じ検知ルールの書き方（`70-inspect.yaml`）で調べます。既知の悪性パッケージの一覧に載る版は、取得もダウンロードもせずに critical にします
+- `kanmonctl web` は状態ソケットから履歴を受け取り、ブラウザに出します（読み取り専用）
 
 ## 検知ルールの例
 ```yaml
@@ -152,11 +165,16 @@ kanmonctl scan --root ~/works --kind pth_exec
 
 ## パッケージの更新を入れる前に調べる
 ```bash
-kanmonctl inspect pypi:agent-framework==1.26.2 --detections /usr/local/etc/kanmon/detections
-kanmonctl inspect npm:keyv@6.0.0 --detections /usr/local/etc/kanmon/detections
+# 検知ルールの場所：macOS は "/Library/Application Support/kanmon/etc/detections"、Linux は /etc/kanmon/detections
+kanmonctl inspect pypi:agent-framework==1.26.2 --detections /etc/kanmon/detections
+kanmonctl inspect npm:keyv@6.0.0 --detections /etc/kanmon/detections
 kanmonctl inspect --file ./pkg-1.1.whl --base-file ./pkg-1.0.whl --detections …   # 手元のファイル（ネットワークを使わない）
+
+# 既知の悪性パッケージの一覧（OpenSSF Malicious Packages）との照合だけ（ネットワークに出ない）
+kanmonctl mal check npm:名前@版 pypi:名前==版   # 終了コード 0 = 当たり無し、3 = 当たりあり
+kanmonctl mal status                             # 件数・作成日時・署名の確認
 ```
-指定した版と 1 つ前の版をレジストリ（PyPI・npm）から取り、ハッシュを照合してから、増えた部分だけを読みます。終了コードは warn で 2、critical で 3 なので、CI や更新の前の確認に使えます。1 つの特徴だけでは点数は低く、「勝手に動く仕掛け＋外への送り先」のような組み合わせで重くなります。詳しくは [docs/inspect.md](docs/inspect.md)。
+指定した版と 1 つ前の版をレジストリ（PyPI・npm）から取り、ハッシュを照合してから、増えた部分だけを読みます。終了コードは warn で 2、critical で 3 なので、CI や更新の前の確認に使えます。一覧は kanmond が毎日取り、署名を確かめてから置きます（[docs/mal-data.md](docs/mal-data.md)）。1 つの特徴だけでは点数は低く、「勝手に動く仕掛け＋外への送り先」のような組み合わせで重くなります。詳しくは [docs/inspect.md](docs/inspect.md)。
 
 ## ブラウザで履歴を見る
 ```bash
@@ -185,7 +203,8 @@ sudo kanmonctl export --hours 24 > shared.jsonl  # 伏せたログ。--domains m
 |---|---|
 | [docs/detections.md](docs/detections.md) | 検知ルールの書き方、フィールド一覧、同梱ルール |
 | [docs/configuration.md](docs/configuration.md) | 設定、CLI、許可/拒否ルール、保存先 |
-| [docs/inspect.md](docs/inspect.md) | パッケージの更新の検査（`kanmonctl inspect`）の仕組み・特徴・点数 |
+| [docs/inspect.md](docs/inspect.md) | パッケージの更新の検査（`kanmonctl inspect`）の仕組み・特徴・点数、既知の悪性パッケージとの照合 |
+| [docs/mal-data.md](docs/mal-data.md) | 既知の悪性パッケージの一覧の作り方・配り方・署名の鍵 |
 | [docs/design-v1.md](docs/design-v1.md) | 設計書（脅威モデル・アーキテクチャ・ロードマップ） |
 | [CHANGELOG.md](CHANGELOG.md) | 変更履歴 |
 
@@ -195,8 +214,12 @@ sudo kanmonctl export --hours 24 > shared.jsonl  # 伏せたログ。--domains m
 - [ ] Linux での遮断（eBPF + NFQUEUE、拒否マップのピン留め、フェイルオープン/クローズの切替）
 - [ ] macOS での遮断（Network Extension、実行中プロセスの署名検証）
 - [x] 宛先のドメイン名（DNS 応答・SNI の受け身の観測）と DNS の改ざん検知（hosts・DNS サーバー設定・DoH での照合）
-- [ ] 送信量の急増検知、新規登録ドメイン（NRD）フィード
-- [ ] Web UI、syslog / SIEM 連携
+- [x] 送信量の急増検知（V ルール）、宛先の AS と回線の種類
+- [x] ブラウザの履歴ビューア（履歴・プロセスのつながり）
+- [x] 既知の悪性パッケージ（OpenSSF）との手元での照合
+- [ ] kanmon guard：手元のレジストリの代理（npm・pip）で、悪性・公開直後の版を入れる前に止める
+- [ ] ロックファイルの検査（package-lock・pnpm-lock・uv.lock）
+- [ ] 新規登録ドメイン（NRD）フィード、syslog / SIEM 連携
 
 ## 既知の限界
 - **ポーリング方式**なので、収集間隔（既定 500ms）より短い接続は取りこぼすことがあります

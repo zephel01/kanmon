@@ -17,6 +17,8 @@
 
 ### 変更
 - docs/inspect.md の「限界」から、評価の節と食い違う一文（実物での答え合わせはまだ）を消した
+- README（日英）の「仕組み」の図に、悪性パッケージの一覧と kanmonctl（inspect・mal・web）の流れを足した。ロードマップを今の状態に合わせた。inspect の例の検知ルールの場所を実際の場所（macOS・Linux）に直した
+- docs/configuration.md の CLI の表に `kanmonctl mal`・`kanmonctl web` を足した。設計書のロードマップに「入れる前の防御」を足した
 
 ## [0.5.8] - 2026-11-28
 ### 変更
