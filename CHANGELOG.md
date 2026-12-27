@@ -6,6 +6,16 @@
 
 ## [Unreleased]
 
+## [0.5.13] - 2026-12-27
+### 追加
+- 試してから入れる：`kanmonctl try`（[docs/try.md](docs/try.md)）
+  - `npm install <名前>…`・`npm ci`・`pip install …`・`uv sync` を、ネットワークを切ったコンテナ（OrbStack・Docker・Podman。`--network none`・読み取り専用・`--cap-drop ALL`・自分の uid）の中で一度試す。取得は手元で、スクリプトを動かさずに行う（npm は `--ignore-scripts`、pip・uv は wheel だけ）
+  - コンテナの中で `strace -ff` を取り、外への接続・おとり（偽の認証情報）や認証情報の置き場の読み込み・curl 等の起動・シェルの設定への書き込みを危険、導入時のスクリプト（パッケージ名とコマンド）を要確認とする。終了コード 0・2・3・1、`--json`
+  - `--then-install`：OK・要確認なら、確認してから同じロックファイルで手元に入れる（危険なら入れない）
+  - 試すためのイメージは、digest で固定した元のイメージから初回に手元で作る（`packaging/try/Dockerfile`）。コンテナの実行環境が無いときは止める（閉じ込めずには動かさない）
+- `kanmonctl guard setup` が、`~/.npmrc` で導入時のスクリプトを止めていなければ、`npm config set ignore-scripts true` を勧める案内を出す（設定は変えない）
+- ハーネスにケース AB（手元だけの偽の npm レジストリで、postinstall がおとりを読み・外へつなぎ・.bashrc に書くと危険、スクリプトの無いものは OK）
+
 ## [0.5.12] - 2026-12-27
 ### 追加
 - ロックファイルの照合（[docs/lockfile.md](docs/lockfile.md)）

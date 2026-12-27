@@ -87,6 +87,7 @@ Linux は `sudo packaging/install-linux.sh`。どちらも、動いている古�
 | `kanmonctl web [--port 0] [--no-open] [--idle-exit 秒]` | 履歴とプロセスのつながりをブラウザで見る（127.0.0.1 だけ。読み取り専用）。`sudo` 不要 |
 | `kanmonctl guard setup [--npm-only\|--pip-only] [--dry-run]` / `remove` / `status` | 自分の `~/.npmrc`・pip.conf を kanmon guard に向ける（前のファイルは `*.kanmon-guard.bak` に控える）/ 外して前の値に戻す / guard の状態と自分の設定。`sudo` なしで（v0.5.10） |
 | `sudo kanmonctl guard pause <15m\|1h>` / `sudo kanmonctl guard resume` | 一時的な素通し（最長 60 分。公開直後の版・確かめられないものも通す。悪性の一覧とハッシュは見続ける）/ 終える。root だけ |
+| `kanmonctl try [--then-install] [--json] [--keep] [--runtime auto\|docker\|podman] [--timeout 300] [--memory 2g] [--cpus 2] <npm install 名前… \| npm ci \| pip install … \| uv sync>` | 導入を、ネットワークを切ったコンテナで一度試す（終了コード 0 = OK、2 = 要確認、3 = 危険、1 = エラー。[docs/try.md](try.md)、v0.5.13） |
 | `kanmonctl lock check <file\|dir>… [--json] [--extra-registry HOST]` / `sudo kanmonctl lock list` | ロックファイルを悪性の一覧と照合する（終了コード 0 = 問題なし、3 = 悪性あり、2 = 通常以外の取得元、1 = エラー。ネットワークに出ない）/ kanmond が照合したロックファイルと結果（v0.5.12） |
 | `kanmonctl model check <path\|owner/name> [--json]` / `sudo kanmonctl model list` | hf-model-audit でモデルを調べる（手元のファイルは `gguf`、Hugging Face のリポジトリは入れる前の `repo`）/ kanmond が調べたモデルと判定（v0.5.11） |
 | `kanmonctl scan [--root DIR] [--system] [--risky] [--kind KIND] [--json]` | 居座りの走査（Claude Code のフック、VS Code の folderOpen、`.pth`、Git のフック、自動起動等）。読むだけ。既定は `~/kanmon-work`。`--kind pth_exec` で Python の起動のたびに動く `.pth` の import 行だけを、システムの Python も含めて一覧にする（読み込むモジュール名つき）。`sudo` 不要 |

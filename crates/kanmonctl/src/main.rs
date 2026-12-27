@@ -18,6 +18,7 @@ mod inspect;
 mod lockcmd;
 mod malcmd;
 mod modelcmd;
+mod trycmd;
 mod web;
 
 #[derive(Parser)]
@@ -266,6 +267,32 @@ enum Cmd {
     Lock {
         #[command(subcommand)]
         cmd: LockCmd,
+    },
+    /// パッケージの導入を、ネットワークを切ったコンテナ（OrbStack・Docker・Podman）の中で一度試す。
+    /// 例：kanmonctl try npm install left-pad / try npm ci / try pip install -r requirements.txt / try uv sync。
+    /// 終了コード：0 = OK、2 = 要確認、3 = 危険、1 = エラー
+    Try {
+        /// 試すコマンド（npm install <名前>… / npm ci / pip install … / uv sync）
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        cmd: Vec<String>,
+        /// OK・要確認なら、確認してから手元で本当に入れる（危険なら入れない）
+        #[arg(long)]
+        then_install: bool,
+        /// docker / podman / auto
+        #[arg(long, default_value = "auto")]
+        runtime: String,
+        /// コンテナの中の上限（秒）
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
+        #[arg(long, default_value = "2g")]
+        memory: String,
+        #[arg(long, default_value = "2")]
+        cpus: String,
+        #[arg(long)]
+        json: bool,
+        /// 使い捨ての場所（~/.cache/kanmon/try/…）を消さずに残す
+        #[arg(long)]
+        keep: bool,
     },
     /// kanmon guard（手元のレジストリの代理。npm・pip を入れる前に止める）の設定と状態
     Guard {
@@ -674,6 +701,16 @@ fn main() -> Result<()> {
                 LockCmd::List { file } => lockcmd::run_list(&file),
             };
             match code {
+                Ok(c) => std::process::exit(c),
+                Err(e) => {
+                    eprintln!("エラー: {e:#}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Cmd::Try { cmd, then_install, runtime, timeout, memory, cpus, json, keep } => {
+            let o = trycmd::Opts { runtime, timeout_s: timeout, memory, cpus, then_install, json, keep };
+            match trycmd::run(&cmd, &o) {
                 Ok(c) => std::process::exit(c),
                 Err(e) => {
                     eprintln!("エラー: {e:#}");

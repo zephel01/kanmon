@@ -42,6 +42,7 @@ kanmon は端末から出入りする通信を 1 本ずつ調べて、次の 2 �
 - ☠️ **既知の悪性パッケージとの照合**：OpenSSF Malicious Packages（npm・PyPI）の一覧を毎日 kanmon-data から取り、署名を確かめて手元に置きます。`kanmonctl inspect` は一覧に載る版を取得もダウンロードもせずに critical にし、`kanmonctl mal check` で照合だけもできます。パッケージの名前を外に送りません
 - 🚧 **入れる前に止める（kanmon guard）**：手元で動くレジストリの代理（127.0.0.1 だけ）に npm・pip を向けると、既知の悪性パッケージと公開直後（既定 3 日）の版を、入れる前に止めます。確かめられないときも止めます。TLS は開かず、独自の証明書もシステム拡張も入れません。判定は手元で行い、誰が頼んだか（Claude Code・Codex の配下の npm 等）まで記録します。guard を通らずにレジストリへ直接つないだら知らせます
 - 🧠 **ローカル LLM のモデルの検査**：Hugging Face のキャッシュ・Ollama・LM Studio に新しいモデルが増えたら、ファイルの持ち主のユーザーで [hf-model-audit](https://github.com/zephel01/hf-model-audit) に調べさせ、末尾に隠された実行ファイルやテンプレートに仕込まれた指示を知らせます。危険なモデルがある間は、モデルの実行環境やエージェントの配下の通信の点数を上げます
+- 🧪 **試してから入れる（kanmonctl try）**：npm・pip・uv の導入を、ネットワークを切ったコンテナ（OrbStack・Docker・Podman）の中で一度試し、外への接続・認証情報の置き場（おとりの偽物を置く）の読み込み・通信のコマンド・導入時のスクリプトを記録して、危険 / 要確認 / OK を出します。OK なら同じロックファイルで手元に入れます
 - 🔒 **ロックファイルの照合**：作業フォルダの package-lock・pnpm-lock・yarn.lock・uv.lock・poetry.lock・requirements.txt を見張り、固定された版を既知の悪性パッケージの一覧と照合します。一覧は毎日更新されるので、入れた時点では無害だった版が後から悪性と分かったときも知らせます。git や別のホストからの取得、guard の URL の残りも拾います。読むだけで、ネットワークにも出ません
 - 🔬 **パッケージの更新の検査**：`kanmonctl inspect pypi:名前==版` で、前の版からの差分に盗む処理によく出る形（`.pth`・導入時のスクリプト・環境変数の収集・認証ファイル・隠した URL・ブロックチェーンの RPC 等）がないかを調べます。コードは実行も展開もしません
 - 📦 **送信量の検知**：送った量を、開いているファイル（`.env`・`.git` の中身・GGUF 等）と宛先と合わせて判定します。モデルのアップロードのような正当な大量送信と、持ち出しを分けます
@@ -206,6 +207,14 @@ kanmonctl model check bartowski/Qwen3-8B-GGUF # 入れる前に Hugging Face の
 ```
 kanmond はモデルの置き場の名前・大きさ・時刻だけを見て、中身は読みません。新しいモデルの書き込みが落ち着いたら、ファイルの持ち主のユーザーで hf-model-audit を呼び、CRITICAL なら M1、WARN なら M2 で知らせます。詳しくは [docs/model.md](docs/model.md)。
 
+## 試してから入れる
+```bash
+kanmonctl try npm install left-pad            # ネットワークを切ったコンテナで試す（OrbStack・Docker・Podman が要る）
+kanmonctl try uv sync                         # 今のフォルダの uv.lock を試す
+kanmonctl try --then-install npm ci           # OK なら確認してから手元で入れる
+```
+取得は手元で（スクリプトを動かさずに）行い、導入だけをコンテナの中で動かします。外への接続・おとりの認証情報の読み込み・curl 等の起動・シェルの設定への書き込みがあれば危険、導入時のスクリプトが動けば要確認です。詳しくは [docs/try.md](docs/try.md)。
+
 ## ロックファイルを照合する
 ```bash
 kanmonctl lock check ~/works          # フォルダの下のロックファイルを悪性の一覧と照合（sudo 不要）
@@ -242,6 +251,7 @@ sudo kanmonctl export --hours 24 > shared.jsonl  # 伏せたログ。--domains m
 | [docs/configuration.md](docs/configuration.md) | 設定、CLI、許可/拒否ルール、保存先 |
 | [docs/inspect.md](docs/inspect.md) | パッケージの更新の検査（`kanmonctl inspect`）の仕組み・特徴・点数、既知の悪性パッケージとの照合 |
 | [docs/model.md](docs/model.md) | ローカル LLM のモデルの検査（hf-model-audit を呼ぶ）の使い方・仕組み |
+| [docs/try.md](docs/try.md) | 試してから入れる（`kanmonctl try`）の使い方・仕組み・判定・限界 |
 | [docs/lockfile.md](docs/lockfile.md) | ロックファイルの照合（`kanmonctl lock`・kanmond の見張り）の使い方・仕組み・対象 |
 | [docs/guard.md](docs/guard.md) | kanmon guard（npm・pip を入れる前に止める）の使い方・仕組み・対象外 |
 | [docs/mal-data.md](docs/mal-data.md) | 既知の悪性パッケージの一覧の作り方・配り方・署名の鍵 |
@@ -260,6 +270,7 @@ sudo kanmonctl export --hours 24 > shared.jsonl  # 伏せたログ。--domains m
 - [x] kanmon guard：手元のレジストリの代理（npm・pip）で、悪性・公開直後の版を入れる前に止める
 - [x] ローカル LLM のモデルの検査（新しい GGUF・テンプレートを hf-model-audit で調べ、通信と結び付ける）
 - [x] ロックファイルの照合（package-lock・pnpm-lock・yarn.lock・uv.lock・poetry.lock・requirements。一覧の更新で照合し直す）
+- [x] 試してから入れる（`kanmonctl try`：ネットワークを切ったコンテナで導入を試す。npm・pip・uv）
 - [ ] 新規登録ドメイン（NRD）フィード、syslog / SIEM 連携
 
 ## 既知の限界
