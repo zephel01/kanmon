@@ -54,6 +54,14 @@ jobs:
           test "${n:-0}" -ge 150000
           n2=$(sed -n 's/.* lines \([0-9]*\) .*/\1/p' build2.log)
           test "${n2:-0}" -ge "$n"
+          # エコシステムごとの下限（2026-12-28 の実数の約 1/4。急に減ったら配らない）。
+          # npm・PyPI は mal.kmal.gz と同じ数でなければならない
+          eco() { sed -n "s/.* $1 \([0-9]*\) .*/\1/p" build2.log; }
+          test "$(eco npm)" = "$(sed -n 's/.* npm \([0-9]*\) .*/\1/p' build.log)"
+          test "$(eco pypi)" = "$(sed -n 's/.* pypi \([0-9]*\) .*/\1/p' build.log)"
+          test "$(eco rubygems)" -ge 1000
+          test "$(eco go)" -ge 5
+          test "$(eco crates)" -ge 5
 
       - name: 署名
         env:
