@@ -89,6 +89,7 @@ flowchart LR
   subgraph ext["External data (https only)"]
     TI["Threat intel<br/>Feodo, Spamhaus DROP<br/>daily"]
     AS["AS data<br/>kanmon-data release<br/>weekly, SHA-256 checked"]
+    MP["Malicious package list<br/>kanmon-data release<br/>daily, signature checked"]
   end
   subgraph collect["Collection (kanmond, read-only)"]
     S["Socket snapshot<br/>Linux: /proc/net<br/>macOS: lsof"]
@@ -115,11 +116,23 @@ flowchart LR
   F --> D --> O["Score → level"]
   R --> O
   O --> N["Alerts<br/>dialog / D-Bus / ntfy<br/>webhook (JSON, Slack, Discord)"]
-  O --> L["Storage<br/>JSONL (ECS) / SQLite"]
+  O --> L["Storage<br/>JSONL (ECS, daily gzip) / SQLite"]
   O --> M["Status socket<br/>menu bar / kanmonctl status"]
   L -. "kanmonctl replay" .-> D
+  subgraph tool["Local checks (kanmonctl, no sudo)"]
+    IN["inspect<br/>package update diff"]
+    MC["mal check<br/>known malicious packages"]
+    WB["web<br/>history, process tree<br/>127.0.0.1 only"]
+  end
+  MP --> MS[("List<br/>stored locally")]
+  MS --> IN
+  MS --> MC
+  D --> IN
+  M --> WB
 ```
-`kanmonctl inspect` (package update inspection) runs separately from kanmond and checks the diff it downloads from PyPI or npm with the same rule format (`70-inspect.yaml`).
+- kanmond fetches external data over https and checks signatures or SHA-256 before using it. Package names and connection records are never sent anywhere
+- `kanmonctl inspect` runs separately from kanmond and checks the diff it downloads from PyPI or npm with the same rule format (`70-inspect.yaml`). A version on the known-malicious list is marked critical without fetching or downloading it
+- `kanmonctl web` reads history from the status socket and shows it in your browser (read-only)
 
 ## Example rule
 ```yaml
@@ -146,11 +159,16 @@ If `[読み込み: …]` (the module it imports) shows a name you don't recogniz
 
 ## Inspect a package update before installing it
 ```bash
-kanmonctl inspect pypi:agent-framework==1.26.2 --detections /usr/local/etc/kanmon/detections
-kanmonctl inspect npm:keyv@6.0.0 --detections /usr/local/etc/kanmon/detections
+# Rules live in "/Library/Application Support/kanmon/etc/detections" on macOS and /etc/kanmon/detections on Linux
+kanmonctl inspect pypi:agent-framework==1.26.2 --detections /etc/kanmon/detections
+kanmonctl inspect npm:keyv@6.0.0 --detections /etc/kanmon/detections
 kanmonctl inspect --file ./pkg-1.1.whl --base-file ./pkg-1.0.whl --detections …   # local files, no network
+
+# Check against the known-malicious list (OpenSSF Malicious Packages) only, no network
+kanmonctl mal check npm:name@version pypi:name==version   # exit 0 = not listed, 3 = listed
+kanmonctl mal status                                       # count, build time, signature check
 ```
-It downloads the given version and the previous one from the registry (PyPI or npm), verifies their hashes, and reads only what was added. Exit code is 2 for warn and 3 for critical, so it can gate CI or an update. A single trait scores low; combinations such as "runs automatically + sends somewhere" score high. Details (Japanese): [docs/inspect.md](docs/inspect.md).
+It downloads the given version and the previous one from the registry (PyPI or npm), verifies their hashes, and reads only what was added. Exit code is 2 for warn and 3 for critical, so it can gate CI or an update. kanmond fetches the list daily and checks its signature before storing it ([docs/mal-data.md](docs/mal-data.md), Japanese). A single trait scores low; combinations such as "runs automatically + sends somewhere" score high. Details (Japanese): [docs/inspect.md](docs/inspect.md).
 
 ## View history in the browser
 ```bash
@@ -180,8 +198,12 @@ Equal values get equal tokens (`IP-1`, `host-1`, `USER-1`, …). Loopback and do
 - [ ] Linux blocking (eBPF + NFQUEUE, pinned deny maps, fail-open/closed)
 - [ ] macOS blocking (Network Extension, dynamic code-signature checks)
 - [x] Domain names for destinations (passive DNS/SNI observation) and DNS tampering detection (hosts file, resolver settings, DoH cross-check)
-- [ ] Exfiltration volume detection, newly-registered-domain feeds
-- [ ] Web UI, syslog / SIEM integration
+- [x] Exfiltration volume detection (V rules), destination AS and network type
+- [x] Browser history viewer (history, process tree)
+- [x] Local check against known malicious packages (OpenSSF)
+- [ ] kanmon guard: a local registry proxy (npm, pip) that stops malicious or freshly published versions before install
+- [ ] Lockfile checks (package-lock, pnpm-lock, uv.lock)
+- [ ] Newly-registered-domain feeds, syslog / SIEM integration
 
 ## Known limitations
 - **Polling-based**: connections shorter than the poll interval (500 ms by default) can be missed
