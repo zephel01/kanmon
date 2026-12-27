@@ -20,8 +20,9 @@ use std::collections::HashMap;
 use std::io::Read;
 
 /// 一覧の署名を確かめる minisign の公開鍵（base64）。kanmon-data の CI の秘密鍵と組。
-/// 空のあいだは一覧を取得しない（kanmond の `[mal] pubkey` で設定できる）
-pub const DEFAULT_PUBKEY: &str = "";
+/// kanmond の `[mal] pubkey`・kanmonctl の `--pubkey` で差し替えられる
+/// minisign 2 の SLH-DSA（耐量子）の鍵（2026-12-27 作成）
+pub const DEFAULT_PUBKEY: &str = "U0wpFwZqyCZ9c/UmI661iVVqA4nzmozYaUFLrmBvcZilQv0Evx5MTD8F";
 
 /// 展開後の上限（実データは 15MB 前後の見込み）
 pub const MAX_RAW: u64 = 128 * 1024 * 1024;
@@ -435,6 +436,21 @@ npm\tweird\tMAL-6\tr=SEMVER:0:-:\n";
         assert_eq!(c("1.0+local", "1.0"), Some(Equal));
         assert_eq!(c("1.0-weird-x", "1.0"), None);
         assert_eq!(cmp_version(Eco::Npm, true, "1.0.0-beta.1", "1.0.0"), Some(Less));
+    }
+
+    #[test]
+    fn signatures_both_algorithms() {
+        // minisign 2 の既定（SLH-DSA）と、従来の Ed25519 の両方を受ける
+        for alg in [minisign::KeyAlgorithm::SlhDsa, minisign::KeyAlgorithm::Ed25519] {
+            let kp = minisign::KeyPair::generate_unencrypted_keypair(alg).unwrap();
+            let sig = minisign::sign(Some(&kp.pk), &kp.sk, std::io::Cursor::new(DB.as_bytes()), None, None).unwrap();
+            let db = verify_and_decode(DB.as_bytes(), &sig.to_string(), &kp.pk.to_base64()).unwrap();
+            assert_eq!(db.len(), 6);
+            assert!(verify_and_decode(DB.replace("MAL-1", "MAL-9").as_bytes(), &sig.to_string(), &kp.pk.to_base64())
+                .is_err());
+        }
+        // 埋め込みの公開鍵が読める形であること
+        assert!(minisign_verify::PublicKey::from_base64(DEFAULT_PUBKEY).is_ok());
     }
 
     /// 実データ（build_mal.py の出力）を読めるか。`KANMON_MAL_FILE=… cargo test -p kanmon-core real_data -- --ignored`

@@ -19,10 +19,12 @@ kanmon が照合に使う「既知の悪性パッケージの一覧」の作り�
 2026-12 の実データ：npm 約 22.6 万件・PyPI 約 1.2 万件、gzip で約 2.3MB。読み込みは 0.3 秒ほど（リリースビルド）。
 
 ## 署名の鍵の準備（一度だけ）
+鍵は minisign 2 の SLH-DSA（耐量子）です（Homebrew の minisign 2.x の既定）。Ubuntu の apt の minisign 0.11 では扱えないので、CI は minisign 2.0.1 を元のソースから作って署名します（コミットを固定して確かめる）。kanmon 側の検証（minisign-verify）は SLH-DSA と Ed25519 の両方を受けます。
+
 秘密鍵は kanmon-data の GitHub Secrets にだけ置きます。手元にも残す場合は、パスワード付きで別に保管してください。
 
 ```bash
-brew install minisign                     # Linux は apt install minisign
+brew install minisign                     # 2.x（Linux の apt の 0.11 は SLH-DSA を扱えない）
 minisign -G -W -p kanmon-mal.pub -s kanmon-mal.key   # -W はパスワードなし（CI で使うため）
 gh secret set MINISIGN_SECRET_KEY -R zephel01/kanmon-data < kanmon-mal.key
 gh variable set MINISIGN_PUBLIC_KEY -R zephel01/kanmon-data --body "$(tail -1 kanmon-mal.pub)"
