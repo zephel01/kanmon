@@ -1,0 +1,15 @@
+[package]
+name = "kanmon-net"
+description = "kanmon のレジストリ取得（https のみ・許可したホストだけ・TLS 検証あり）。kanmonctl inspect と kanmon-guard が使う"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ureq.workspace = true
+# OS の証明書（社内の TLS 検査等）も信頼する。検証は外さない
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+rustls-native-certs = "0.8"

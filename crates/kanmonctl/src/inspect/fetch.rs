@@ -1,98 +1,19 @@
 //! レジストリ（PyPI・npm）から版の情報とアーカイブを取る。
 //!
-//! - https のみ。許可するホストは pypi.org・files.pythonhosted.org・registry.npmjs.org だけ。
-//!   リダイレクトは自分で判定し、許可リストの外へは行かない
-//! - TLS の検証は外さない。ダウンロードしたアーカイブはレジストリが示すハッシュと照合する
+//! - 取得そのもの（https のみ・許可ホスト・リダイレクトの判定・TLS 検証）は kanmon-net に置き、kanmon-guard と共有する
+//! - ダウンロードしたアーカイブはレジストリが示すハッシュと照合する
 //! - パッケージ名・版は呼び出し前に `kanmon_core::inspect::parse_spec` で検証済みであること
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine;
 use kanmon_core::inspect::{valid_name, valid_version, Ecosystem, Meta};
+pub use kanmon_net::{allowed_url, Fetcher};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256, Sha512};
-use std::io::Read;
-use std::time::Duration;
 
-pub const ALLOWED_HOSTS: &[&str] = &["pypi.org", "files.pythonhosted.org", "registry.npmjs.org"];
-
-/// 取得口。テストではメモリ上の偽物に差し替える
-pub trait Fetcher {
-    fn get(&self, url: &str, max: u64) -> Result<Vec<u8>>;
-}
-
-/// URL が https で、許可したホスト（ポート指定・利用者情報なし）か
-pub fn allowed_url(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else { return false };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    !host.contains('@') && !host.contains(':') && ALLOWED_HOSTS.contains(&host.to_ascii_lowercase().as_str())
-}
-
-/// TLS の設定：同梱のルート証明書に加え、OS に入っている証明書（社内の TLS 検査の証明書等。
-/// `SSL_CERT_FILE` も効く）も信頼する。検証そのものは外さない
-fn tls_config() -> std::sync::Arc<rustls::ClientConfig> {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    for c in rustls_native_certs::load_native_certs().certs {
-        let _ = roots.add(c);
-    }
-    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
-    let cfg = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .expect("TLS の既定の版")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    std::sync::Arc::new(cfg)
-}
-
-pub struct HttpFetcher {
-    agent: ureq::Agent,
-}
-
-impl HttpFetcher {
-    pub fn new() -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .tls_config(tls_config())
-            .redirects(0)
-            .timeout_connect(Duration::from_secs(10))
-            .timeout(Duration::from_secs(60))
-            .user_agent(concat!("kanmonctl/", env!("CARGO_PKG_VERSION"), " (inspect)"))
-            .build();
-        Self { agent }
-    }
-}
-
-impl Fetcher for HttpFetcher {
-    fn get(&self, url: &str, max: u64) -> Result<Vec<u8>> {
-        let mut cur = url.to_string();
-        for _ in 0..5 {
-            if !allowed_url(&cur) {
-                bail!("許可していない取得先です: {cur}");
-            }
-            let resp = match self.agent.get(&cur).call() {
-                Ok(r) => r,
-                Err(ureq::Error::Status(code, r)) if (300..400).contains(&code) => r,
-                Err(ureq::Error::Status(code, _)) => bail!("HTTP {code}: {cur}"),
-                Err(e) => return Err(anyhow!("取得できません: {e}")),
-            };
-            if (300..400).contains(&resp.status()) {
-                let loc = resp.header("location").ok_or_else(|| anyhow!("リダイレクト先がありません"))?;
-                cur = if loc.starts_with('/') {
-                    let host = cur.trim_start_matches("https://").split('/').next().unwrap_or("");
-                    format!("https://{host}{loc}")
-                } else {
-                    loc.to_string()
-                };
-                continue;
-            }
-            let mut buf = vec![];
-            resp.into_reader().take(max + 1).read_to_end(&mut buf)?;
-            if buf.len() as u64 > max {
-                bail!("応答が大きすぎます（上限 {max} バイト）");
-            }
-            return Ok(buf);
-        }
-        bail!("リダイレクトが多すぎます")
-    }
+/// 実際の取得口（kanmon-net）
+pub fn http() -> kanmon_net::HttpFetcher {
+    kanmon_net::HttpFetcher::new(concat!("kanmonctl/", env!("CARGO_PKG_VERSION"), " (inspect)"))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -329,7 +250,7 @@ pub fn first_published(f: &dyn Fetcher, eco: Ecosystem, name: &str) -> Result<Op
     };
     let body = match f.get(&url, 128 * 1024 * 1024) {
         Ok(b) => b,
-        Err(e) if e.to_string().contains("HTTP 404") => return Ok(None),
+        Err(e) if kanmon_net::status_of(&e) == Some(404) || e.to_string().contains("HTTP 404") => return Ok(None),
         Err(e) => return Err(e),
     };
     let v: Value = serde_json::from_slice(&body).context("レジストリの応答を JSON として読めません")?;
@@ -383,17 +304,6 @@ mod tests {
 
     fn sha256hex(d: &[u8]) -> String {
         Sha256::digest(d).iter().map(|b| format!("{b:02x}")).collect()
-    }
-
-    #[test]
-    fn hosts() {
-        assert!(allowed_url("https://pypi.org/pypi/x/json"));
-        assert!(allowed_url("https://files.pythonhosted.org/packages/a/b.whl"));
-        assert!(!allowed_url("http://pypi.org/x"));
-        assert!(!allowed_url("https://pypi.org.evil.example/x"));
-        assert!(!allowed_url("https://user@pypi.org/x"));
-        assert!(!allowed_url("https://pypi.org:8443/x"));
-        assert!(!allowed_url("https://203.0.113.9/x"));
     }
 
     #[test]

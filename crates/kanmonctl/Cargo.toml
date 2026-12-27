@@ -8,12 +8,12 @@ rust-version.workspace = true
 
 [dependencies]
 kanmon-core = { path = "../kanmon-core" }
+kanmon-net = { path = "../kanmon-net" }
 anyhow.workspace = true
 serde_json.workspace = true
 clap.workspace = true
 chrono.workspace = true
 serde.workspace = true
-ureq.workspace = true
 sha2.workspace = true
 base64.workspace = true
 flate2.workspace = true
@@ -21,7 +21,3 @@ tar.workspace = true
 zip.workspace = true
 # web：手元の 127.0.0.1 だけで待ち受ける小さな HTTP サーバー
 tiny_http = "0.12"
-# inspect の取得：OS の証明書（社内の TLS 検査等）も信頼する。検証は外さない
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-webpki-roots = "1"
-rustls-native-certs = "0.8"

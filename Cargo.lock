@@ -772,7 +772,35 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha1",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "kanmon-guard"
+version = "0.5.9"
+dependencies = [
+ "anyhow",
+ "base64",
+ "chrono",
+ "clap",
+ "kanmon-core",
+ "kanmon-net",
+ "libc",
+ "serde_json",
+ "sha2 0.10.9",
+ "tiny_http",
+]
+
+[[package]]
+name = "kanmon-net"
+version = "0.5.9"
+dependencies = [
+ "anyhow",
+ "rustls",
+ "rustls-native-certs",
+ "ureq",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -785,15 +813,12 @@ dependencies = [
  "clap",
  "flate2",
  "kanmon-core",
- "rustls",
- "rustls-native-certs",
+ "kanmon-net",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tar",
  "tiny_http",
- "ureq",
- "webpki-roots 1.0.12",
  "zip",
 ]
 
@@ -1339,6 +1364,17 @@ dependencies = [
  "ryu",
  "serde",
  "unsafe-libyaml",
+]
+
+[[package]]
+name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest 0.10.7",
 ]
 
 [[package]]
