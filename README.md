@@ -5,7 +5,7 @@
 **新しい手口に自分で追いつける、macOS / Linux 向けのプロセス単位の通信監視ツール**
 
 [![CI](https://github.com/zephel01/kanmon/actions/workflows/ci.yml/badge.svg)](https://github.com/zephel01/kanmon/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.4.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.5.14-blue)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)
 ![Rust](https://img.shields.io/badge/rust-1.88%2B-orange)
@@ -29,7 +29,7 @@ kanmon は端末から出入りする通信を 1 本ずつ調べて、次の 2 �
 </p>
 
 > [!NOTE]
-> 今の版（v0.3）は**監視と通知だけ**で、通信の遮断はまだしません。遮断はロードマップの次の段階です。
+> 今の版（v0.5）は、通信については**監視と通知だけ**で、遮断はまだしません。パッケージの取得だけは、kanmon guard を使うと入れる前に止められます（npm・pip）。
 
 ## 特徴
 - 🔍 **プロセス単位で見る**：通信ごとに、実行ファイル・署名（Apple / Developer ID / ad-hoc / 未署名）・所有パッケージ・SHA-256・親プロセスの列を記録します
@@ -74,8 +74,8 @@ sudo packaging/install-linux.sh
 **Linux のパッケージ（.deb・.rpm）**
 [リリース](https://github.com/zephel01/kanmon/releases)から取って入れます。自動では起動しないので、設定を見てから有効にします。
 ```bash
-sudo apt install ./kanmon_0.4.0-1_amd64.deb        # Debian 12・Ubuntu 22.04 以降
-sudo dnf install ./kanmon-0.4.0-1.x86_64.rpm       # Fedora・RHEL 9 系
+sudo apt install ./kanmon_0.5.14-1_amd64.deb        # Debian 12・Ubuntu 22.04 以降
+sudo dnf install ./kanmon-0.5.14-1.x86_64.rpm       # Fedora・RHEL 9 系
 sudo systemctl enable --now kanmond
 ```
 `/usr/sbin/kanmond`・`/usr/bin/kanmonctl`・設定とルールは `/etc/kanmon`（書き換えた設定は更新で上書きしない）。
@@ -133,17 +133,20 @@ flowchart LR
     IN["inspect<br/>パッケージの更新の差分"]
     MC["mal check<br/>既知の悪性パッケージと照合"]
     LC["lock check<br/>ロックファイルの照合"]
+    TR["try<br/>コンテナで試してから入れる"]
     WB["web<br/>履歴・プロセスのつながり<br/>127.0.0.1 だけ"]
   end
-  MP --> MS[("一覧<br/>手元に保存")]
+  MP --> MS[("一覧<br/>手元に保存<br/>6 エコシステム")]
   MS --> IN
   MS --> MC
   MS --> LC
-  LF[("作業フォルダの<br/>ロックファイル")] -. "読むだけ" .-> F
+  LF[("作業フォルダの<br/>ロックファイル<br/>10 形式")] -. "読むだけ・一覧の更新で照合し直す" .-> F
   MS --> F
   PM["npm・pip"] --> GD["kanmon guard<br/>レジストリの代理<br/>127.0.0.1 だけ・専用ユーザー"]
   MS --> GD
   GD -- "判定と送信元ポート" --> F
+  TR -- "取得は手元で・スクリプトは動かさない" --> PM
+  TR --> CT["コンテナ<br/>ネットワークなし・おとり<br/>strace で記録"]
   MD[("モデルの置き場<br/>HF・Ollama・LM Studio")] -. "名前・大きさだけ" .-> F
   F -- "持ち主のユーザーで" --> HA["hf-model-audit<br/>（別のツール）"]
   D --> IN
@@ -153,6 +156,8 @@ flowchart LR
 - `kanmonctl inspect` は kanmond とは別に動き、PyPI・npm から取った差分を同じ検知ルールの書き方（`70-inspect.yaml`）で調べます。既知の悪性パッケージの一覧に載る版は、取得もダウンロードもせずに critical にします
 - `kanmonctl web` は状態ソケットから履歴を受け取り、ブラウザに出します（読み取り専用）
 - kanmon guard は kanmond とは別のプロセスで、権限なしの専用ユーザーで動きます。判定は kanmond に送り、kanmond が送信元ポートから頼んだプロセスと親子を引きます
+- `kanmonctl try` は取得を手元で（guard を設定していれば guard 経由で）済ませ、導入時のスクリプトだけをネットワークを切ったコンテナの中で動かして記録します。コンテナの実行環境が無いときは動かしません
+- 悪性の一覧は npm・PyPI・RubyGems・Go・crates.io・Packagist の 6 つです。知らないエコシステムの行は読み飛ばすので、一覧が広がっても古い kanmon は壊れません
 
 ## 検知ルールの例
 ```yaml
@@ -168,7 +173,7 @@ detections:
         - { field: process.parent_chain, op: in, value: [npm, pip, pip3, uv, cargo] }
         - { field: process.name, op: in, value: [sh, bash, curl, wget] }
 ```
-同梱ルールは 109 件です。一般的な手口（S1〜S18）、開発者を狙う手口（D1〜D12：遠隔操作ソフト、トンネル、開発サーバーの公開、パッケージ導入時の通信、持ち出し先のサービス、AI CLI の非公式な宛先、ブロックチェーンの RPC など）、DNS の改ざん（N1〜N6：hosts の書き換え、DNS サーバーの変更、DoH での照合など）、送信量（V1〜V9）、居座り（P1〜P7・PW）、仕込みと送信の結び付け（C1・C2）、いつもの形との違い（A1〜A5）、宛先の回線の種類（R1・R2）、パッケージの更新の検査（I1〜I25・IC1〜IC6）を含みます。書き方と、ルールから参照できるフィールドは [docs/detections.md](docs/detections.md) にあります。
+同梱ルールは 125 件です。一般的な手口（S1〜S18）、開発者を狙う手口（D1〜D12：遠隔操作ソフト、トンネル、開発サーバーの公開、パッケージ導入時の通信、持ち出し先のサービス、AI CLI の非公式な宛先、ブロックチェーンの RPC など）、DNS の改ざん（N1〜N6：hosts の書き換え、DNS サーバーの変更、DoH での照合など）、送信量（V1〜V9）、居座り（P1〜P7・PW）、仕込みと送信の結び付け（C1・C2）、いつもの形との違い（A1〜A5）、宛先の回線の種類（R1・R2）、パッケージの更新の検査（I1〜I26・IC1〜IC6）、kanmon guard（G1〜G5）、モデルの検査（M1〜M5）、ロックファイルの照合（L1〜L4）を含みます。書き方と、ルールから参照できるフィールドは [docs/detections.md](docs/detections.md) にあります。
 
 ## Python の起動の仕掛け（.pth）を確かめる
 2026 年 11 月の agent-framework（PyPI）のように、`.pth` に 1 行足すだけで Python の起動のたびにコードが動きます。手元の `.pth` は次で一覧にできます（読むだけ）。
@@ -186,6 +191,7 @@ kanmonctl inspect --file ./pkg-1.1.whl --base-file ./pkg-1.0.whl --detections �
 
 # 既知の悪性パッケージの一覧（OpenSSF Malicious Packages）との照合だけ（ネットワークに出ない）
 kanmonctl mal check npm:名前@版 pypi:名前==版   # 終了コード 0 = 当たり無し、3 = 当たりあり
+kanmonctl mal check gem:名前@版 go:モジュール@v版 cargo:名前@版 composer:vendor/名前@版
 kanmonctl mal status                             # 件数・作成日時・署名の確認
 ```
 指定した版と 1 つ前の版をレジストリ（PyPI・npm）から取り、ハッシュを照合してから、増えた部分だけを読みます。終了コードは warn で 2、critical で 3 なので、CI や更新の前の確認に使えます。一覧は kanmond が毎日取り、署名を確かめてから置きます（[docs/mal-data.md](docs/mal-data.md)）。1 つの特徴だけでは点数は低く、「勝手に動く仕掛け＋外への送り先」のような組み合わせで重くなります。詳しくは [docs/inspect.md](docs/inspect.md)。
@@ -197,7 +203,7 @@ kanmonctl guard status           # 動いているか、一覧の件数、自分
 sudo kanmonctl guard pause 15m   # 急ぐときの一時的な素通し（最長 60 分。悪性の一覧とハッシュは見続ける）
 kanmonctl guard remove           # 前の値に戻す
 ```
-guard はパッケージ情報から止める版を消し、`latest` を残った版に付け替えます。ロックファイルで版が固定されていても、tarball・配布ファイルを渡す前にもう一度判定し、レジストリの記録したハッシュと照合します。ロックファイルの取得先は `registry.npmjs.org` のまま残ります。止めたもの（G3・G3m）、悪性の版を外したもの（G5）、素通し（G4）は通知と履歴に出ます。kanmond の設定で `[guard] enabled = true` にすると、guard を通らずにレジストリへ直接つないだとき（G1）と、取得先の設定が変わったとき（G2）も知らせます。uv は v0.5.10 では対象外です。詳しくは [docs/guard.md](docs/guard.md)。
+guard はパッケージ情報から止める版を消し、`latest` を残った版に付け替えます。ロックファイルで版が固定されていても、tarball・配布ファイルを渡す前にもう一度判定し、レジストリの記録したハッシュと照合します。ロックファイルの取得先は `registry.npmjs.org` のまま残ります。止めたもの（G3・G3m）、悪性の版を外したもの（G5）、素通し（G4）は通知と履歴に出ます。kanmond の設定で `[guard] enabled = true` にすると、guard を通らずにレジストリへ直接つないだとき（G1）と、取得先の設定が変わったとき（G2）も知らせます。uv はまだ対象外です（v0.5.15 で予定。uv.lock に guard の URL が残る問題を、uv の proxy-index で避ける）。詳しくは [docs/guard.md](docs/guard.md)。
 
 ## ローカル LLM のモデルを調べる
 ```bash
@@ -220,7 +226,7 @@ kanmonctl try --then-install npm ci           # OK なら確認してから手�
 kanmonctl lock check ~/works          # フォルダの下のロックファイルを悪性の一覧と照合（sudo 不要）
 sudo kanmonctl lock list              # kanmond が照合したロックファイルと結果
 ```
-kanmond は `[lock] roots`（空なら `[persistence] roots`）の下を深さ 6 までたどり、ロックファイルが変わったときと、悪性の一覧が更新されたときに照合し直します。悪性の版が固定されていれば L1（critical）、git・別のホストの取得元は L2 で知らせます。`node_modules`・`.git`・仮想環境の下には入りません。詳しくは [docs/lockfile.md](docs/lockfile.md)。
+kanmond は `[lock] roots`（空なら `[persistence] roots`）の下を深さ 6 までたどり、ロックファイルが変わったときと、悪性の一覧が更新されたときに照合し直します。悪性の版が固定されていれば L1（critical）、git・別のホストの取得元は L2 で知らせます。`node_modules`・`.git`・仮想環境・`vendor` の下には入りません。対象は package-lock・pnpm-lock・yarn.lock・uv.lock・poetry.lock・requirements・Gemfile.lock・go.sum・Cargo.lock・composer.lock です。詳しくは [docs/lockfile.md](docs/lockfile.md)。
 
 ## ブラウザで履歴を見る
 ```bash
@@ -271,16 +277,29 @@ sudo kanmonctl export --hours 24 > shared.jsonl  # 伏せたログ。--domains m
 - [x] ローカル LLM のモデルの検査（新しい GGUF・テンプレートを hf-model-audit で調べ、通信と結び付ける）
 - [x] ロックファイルの照合（package-lock・pnpm-lock・yarn.lock・uv.lock・poetry.lock・requirements。一覧の更新で照合し直す）
 - [x] 試してから入れる（`kanmonctl try`：ネットワークを切ったコンテナで導入を試す。npm・pip・uv）
+- [x] 悪性の一覧とロックファイルの照合を RubyGems・Go・crates.io・Packagist に広げる（v0.5.14）
+- [ ] uv も kanmon guard の対象にする（v0.5.15 予定）
+- [ ] AI エージェントのスキル・MCP サーバー：一覧の作成、更新ごとの検査（agent-files-audit を呼ぶ）、MCP サーバーの通信と子プロセスの検知（v0.5.16 予定）
+- [ ] エディタの拡張機能（VS Code・Cursor・Open VSX）：入っている拡張と公開の削除・悪性の一覧の照合（v0.5.17 予定）
+- [ ] Web サーバー向けのルール（PHP・WordPress）：Web サーバーのプロセスからのシェルの起動・見慣れない宛先・公開フォルダへの新しい .php（v0.5.18 予定）
+- [ ] ブラウザの拡張機能：入っている拡張と、報告された悪性の ID の照合（v0.5.19 予定）
+- [ ] RubyGems の guard、NuGet の一覧、crates.io・Go・Composer の guard、コンテナのイメージ
 - [ ] 新規登録ドメイン（NRD）フィード、syslog / SIEM 連携
+
+順番は、見つかっている悪性の数・入れただけでコードが動くか・使う人の多さで決めています。版の番号は予定で、変わることがあります。
 
 ## 既知の限界
 - **ポーリング方式**なので、収集間隔（既定 500ms）より短い接続は取りこぼすことがあります
 - ドメイン名は DNS 応答と SNI から付けるので、**名前が分からない接続**があります（QUIC、ECH で SNI が隠れた接続、kanmon の起動前に引かれた名前、DNS over HTTPS を自前で使うアプリ）
 - root を取られた後は止められてしまいます。`heartbeat_url` で外側から死活を監視してください
 - コンテナや別の network namespace の通信は対象外です
+- kanmon guard は TLS を開かないので、取得先の設定を無視するツールや、別のレジストリを直接指定した取得は止められません（`[guard] enabled = true` なら、直接の接続は G1 で知らせます）
+- 既知の悪性パッケージの一覧に載るのは、報告された後です。公開直後のものは、guard の待ち時間（既定 3 日）と `kanmonctl try` で補います
 
-## コントリビュート
-- Issue・PR を歓迎します。開発ルールは [CLAUDE.md](CLAUDE.md) にあります（テストの宛先は RFC 5737 の文書用 IP に限る、など）
+## Issue・PR について
+- 誤検知の報告を特に歓迎します。`kanmonctl export` で IP や名前を伏せたログを添えてもらえると、直す手がかりになります
+- 読めていないロックファイルの形式や、対応してほしいツール（設定の場所・形式）を教えてもらえるだけでも助かります。ロックファイルの読み取りは形式ごとの純関数なので、テスト用の見本を 1 つ足せば確かめられます
+- 開発ルールは [CLAUDE.md](CLAUDE.md) にあります（テストの宛先は RFC 5737 の文書用 IP に限る、検知ルールを変えたら replay の見本を足す、など）。攻撃に使えるコードは受け付けません
 - 脆弱性は公開 Issue ではなく、[SECURITY.md](SECURITY.md) の手順で報告してください
 
 ## ライセンス

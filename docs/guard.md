@@ -96,7 +96,7 @@ kanmond は、判定に付いた送信元ポートから guard へつないだ�
 
 ## 対象外（v0.5.10）
 
-- **uv**：`uv.lock` に代理の URL（`http://127.0.0.1:18873/…`）が残り、ほかの環境で使えなくなるため、guard と G1 の対象から外しています。回避の方法を調べ、無ければロックファイルの検査で守ります【要検証】
+- **uv**：`uv.lock` に代理の URL（`http://127.0.0.1:18873/…`）が残り、ほかの環境で使えなくなるため、guard と G1 の対象から外しています。uv の proxy-index（プレビュー機能。uv.lock には元の URL を残したまま、取得だけを代理に向ける）で避ける予定です（v0.5.15）。それまではロックファイルの照合（v0.5.12）で守ります。proxy-index に対応した uv の版は【要検証】
 - pnpm・yarn v1：`.npmrc` の `registry=` を読むので guard を通るはずですが、tarball の取得先の扱いは確かめていません【要検証】
 - yarn berry（`.yarnrc.yml`）・bun（`bunfig.toml`）・RubyGems・Go・Composer・コンテナ・Git や URL を直接指定した依存
 - 設定を無視して直接つなぐツール（G1 で知らせるだけで、止めはしません。止めるのは eBPF・Network Extension の段階）
