@@ -76,7 +76,7 @@ flowchart LR
 
 guard は判定ごとに 1 行の JSON を kanmond の guard 用ソケット（macOS `/var/run/kanmond.guard.sock`、Linux `/run/kanmon/guard.sock`）へ送ります。kanmond は guard のユーザーと root からの接続だけを受け、1 行の長さ（4 KiB）と 1 秒あたりの件数（200）に上限を置きます。
 
-kanmond は、判定に付いた送信元ポートから guard へつないだプロセスを引き、`process.*`（親子の `process.parent_chain`・`process.ancestors` を含む）を付けてイベントにします。npm は 1 秒足らずで終わるので、guard は新しい接続から最初の要求が来た時点で（判定の前に）その送信元ポートを知らせ、kanmond はすぐに接続の一覧からプロセスを探して情報を取っておきます。引けなかったときは、プロセスの欄を空のまま記録します。
+kanmond は、判定に付いた送信元ポートから guard へつないだプロセスを引き、`process.*`（親子の `process.parent_chain`・`process.ancestors` を含む）を付けてイベントにします。npm は 1 秒足らずで終わるので、guard は新しい接続から最初の要求が来た時点で（判定の前に）その送信元ポートを知らせ、kanmond はすぐにプロセスを探して情報を取っておきます（macOS は `netstat -anv` の `process:pid` の列から。lsof の一覧より速いため。Linux は /proc の接続の一覧から）。引けなかったときは、プロセスの欄を空のまま記録します。
 
 | 判定（`kanmon.guard.decision`） | いつ | ルール |
 |---|---|---|

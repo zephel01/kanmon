@@ -393,7 +393,7 @@ impl Monitor {
             GuardMsg::Pause { .. } => None,
         };
         if let Some(port) = port {
-            if !self.guard_ports.contains_key(&port) {
+            if !self.guard_ports.contains_key(&port) && !self.guard_quick(port) {
                 if let Ok(socks) = self.collector.snapshot() {
                     self.remember_guard_clients(&socks);
                 }
@@ -403,6 +403,24 @@ impl Monitor {
         if !matches!(m, GuardMsg::Client { .. }) {
             self.guard_pending.push((m, Instant::now()));
         }
+    }
+
+    /// macOS：netstat で送信元ポートのプロセスをすぐに探す（lsof の一覧は 0.3 秒ほどかかり、npm が先に終わる）。
+    /// 見つけて覚えたら true。Linux は接続の一覧（/proc）が速いので使わない
+    fn guard_quick(&mut self, port: u16) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(pid) = crate::sockets::loopback_client_pid(port, self.cfg.guard.port) {
+                if pid != self.self_pid {
+                    if let Ok(Some((p, _))) = self.process_info(pid, None, Utc::now().timestamp()) {
+                        self.guard_ports.insert(port, (p, Instant::now()));
+                        return true;
+                    }
+                }
+            }
+        }
+        let _ = port;
+        false
     }
 
     /// guard へつないだ接続の送信元ポート → プロセスを覚える（プロセスが判定の届く前に終わることがあるので、
