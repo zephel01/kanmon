@@ -252,12 +252,6 @@ pub fn classify_change(stderr: &str) -> ChangeClass {
     }
 }
 
-/// 互換：コード以外だけの変更か（Data・Config）
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn resources_only_change(stderr: &str) -> bool {
-    classify_change(stderr) != ChangeClass::Code
-}
-
 /// `/X.app/Contents/MacOS/X` → `/X.app`（アプリの実行ファイルでなければ None）
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn app_bundle_of(path: &str) -> Option<String> {
@@ -556,7 +550,7 @@ mod tests {
 file modified: /Applications/X.app/Contents/Resources/ja.lproj/InfoPlist.strings
 file modified: /Applications/X.app/Contents/Resources/en.lproj/InfoPlist.strings
 ";
-        assert!(resources_only_change(ws));
+        assert_ne!(classify_change(ws), ChangeClass::Code);
         // コード（dylib・スクリプト・拡張子なし・MacOS の下）が混ざれば偽
         for bad in [
             "file modified: /Applications/X.app/Contents/MacOS/X",
@@ -565,10 +559,13 @@ file modified: /Applications/X.app/Contents/Resources/en.lproj/InfoPlist.strings
             "file modified: /Applications/X.app/Contents/Resources/tool",
             "file modified: /Applications/X.app/Contents/Frameworks/Y.framework/Resources/Info.plist",
         ] {
-            assert!(!resources_only_change(&format!("{ws}{bad}\n")), "{bad}");
+            assert_eq!(classify_change(&format!("{ws}{bad}\n")), ChangeClass::Code, "{bad}");
         }
-        assert!(!resources_only_change("/Applications/X.app: code object is not signed at all"));
-        assert!(!resources_only_change("/Applications/X.app: a sealed resource is missing or invalid\n"));
+        assert_eq!(classify_change("/Applications/X.app: code object is not signed at all"), ChangeClass::Code);
+        assert_eq!(
+            classify_change("/Applications/X.app: a sealed resource is missing or invalid\n"),
+            ChangeClass::Code
+        );
     }
 
     #[test]
