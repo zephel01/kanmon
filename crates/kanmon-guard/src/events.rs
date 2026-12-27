@@ -32,6 +32,11 @@ pub fn decision_line(d: &Decision, client_port: Option<u16>, ts: i64) -> Value {
     })
 }
 
+/// 新しい接続の知らせ（判定の前に送り、kanmond に頼んだプロセスを探してもらう）
+pub fn client_line(port: u16, ts: i64) -> Value {
+    json!({"v": 1, "type": "client", "ts": ts, "client_port": port})
+}
+
 pub fn pause_line(until: i64, ts: i64) -> Value {
     json!({"v": 1, "type": "pause", "ts": ts, "until": until})
 }

@@ -90,6 +90,19 @@ fn header(k: &str, v: &str) -> tiny_http::Header {
     tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()).expect("固定のヘッダー")
 }
 
+/// 知らせた送信元ポート（同じ接続を何度も知らせない）
+static ANNOUNCED: std::sync::Mutex<Option<std::collections::HashSet<u16>>> = std::sync::Mutex::new(None);
+
+/// 初めて見る送信元ポートなら true（覚えておく。多くなったら忘れる）
+fn first_seen(port: u16) -> bool {
+    let mut g = ANNOUNCED.lock().unwrap_or_else(|e| e.into_inner());
+    let set = g.get_or_insert_with(Default::default);
+    if set.len() > 4096 {
+        set.clear();
+    }
+    set.insert(port)
+}
+
 fn serve_one(st: &State, f: &dyn kanmon_net::Fetcher, ev: &events::Sender, mut rq: tiny_http::Request) {
     let hv = |name: &str| {
         rq.headers()
@@ -103,6 +116,12 @@ fn serve_one(st: &State, f: &dyn kanmon_net::Fetcher, ev: &events::Sender, mut r
     let url = rq.url().to_string();
     let path = url.split('?').next().unwrap_or("").to_string();
     let port = rq.remote_addr().map(|a| a.port());
+    // 判定の前に、新しい接続を kanmond に知らせる（頼んだプロセスが動いているうちに探してもらう）
+    if let Some(p) = port {
+        if (path.starts_with("/npm/") || path.starts_with("/pypi/")) && first_seen(p) {
+            ev.send(events::client_line(p, st.now()));
+        }
+    }
     let mut body = vec![];
     if method == "POST" {
         let _ = rq.as_reader().take(16 << 20).read_to_end(&mut body);

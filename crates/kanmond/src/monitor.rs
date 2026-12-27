@@ -386,14 +386,23 @@ impl Monitor {
 
     /// 届いた判定の送信元ポートを、その場で接続の一覧から探し、プロセスの情報を取っておく
     fn guard_fast(&mut self, m: kanmon_core::guard::GuardMsg) {
-        if let kanmon_core::guard::GuardMsg::Decision { client_port: Some(port), .. } = &m {
-            if !self.guard_ports.contains_key(port) {
+        use kanmon_core::guard::GuardMsg;
+        let port = match &m {
+            GuardMsg::Client { client_port, .. } => Some(*client_port),
+            GuardMsg::Decision { client_port, .. } => *client_port,
+            GuardMsg::Pause { .. } => None,
+        };
+        if let Some(port) = port {
+            if !self.guard_ports.contains_key(&port) {
                 if let Ok(socks) = self.collector.snapshot() {
                     self.remember_guard_clients(&socks);
                 }
             }
         }
-        self.guard_pending.push((m, Instant::now()));
+        // 接続の知らせはプロセスを探すためだけのもの（イベントにはしない）
+        if !matches!(m, GuardMsg::Client { .. }) {
+            self.guard_pending.push((m, Instant::now()));
+        }
     }
 
     /// guard へつないだ接続の送信元ポート → プロセスを覚える（プロセスが判定の届く前に終わることがあるので、
@@ -1570,7 +1579,9 @@ impl Monitor {
         let mut msgs = std::mem::take(&mut self.guard_pending);
         if let Some(rx) = &self.guard_rx {
             while let Ok(m) = rx.try_recv() {
-                msgs.push((m, now));
+                if !matches!(m, kanmon_core::guard::GuardMsg::Client { .. }) {
+                    msgs.push((m, now));
+                }
                 if msgs.len() >= 1000 {
                     break;
                 }
@@ -1608,6 +1619,8 @@ impl Monitor {
                     ..Default::default()
                 },
             ),
+            // 接続の知らせは drain_guard・guard_fast で取り除いてある
+            GuardMsg::Client { .. } => return Ok(()),
             GuardMsg::Decision { eco, name, version, block, reason, id, detail, what, .. } => {
                 // block：止めた。filter：パッケージ情報から悪性の版だけを外した（入れる処理は続く）。allow：通した
                 let decision = match (block, reason.as_str()) {

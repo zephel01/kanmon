@@ -356,6 +356,12 @@ pub enum GuardMsg {
         ts: i64,
         until: i64,
     },
+    /// 新しい接続から要求が来た（判定の前に送る）。kanmond は、頼んだプロセスが動いているうちに探す。
+    /// npm は 1 秒足らずで終わるので、判定の後では間に合わないことがある
+    Client {
+        ts: i64,
+        client_port: u16,
+    },
 }
 
 const REASONS: &[&str] =
@@ -375,6 +381,10 @@ pub fn parse_msg(line: &str) -> Result<GuardMsg> {
         v.get(k).and_then(Value::as_str).map(|s| s.chars().filter(|c| !c.is_control()).take(max).collect())
     };
     match v.get("type").and_then(Value::as_str) {
+        Some("client") => {
+            let p = v.get("client_port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok());
+            Ok(GuardMsg::Client { ts, client_port: p.ok_or_else(|| anyhow!("client_port がありません"))? })
+        }
         Some("pause") => {
             let until = v.get("until").and_then(Value::as_i64).ok_or_else(|| anyhow!("until がありません"))?;
             Ok(GuardMsg::Pause { ts, until })
