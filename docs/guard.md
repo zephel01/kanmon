@@ -1,0 +1,121 @@
+# kanmon guard：npm・pip を入れる前に止める（v0.5.10）
+
+kanmon guard は、手元で動くレジストリの代理です。npm・pip の取得先を guard に向けておくと、次のものを**入れる前に**止めます。
+
+- 既知の悪性パッケージ（OpenSSF Malicious Packages に載っている版。一覧は kanmond が毎日取り、署名を確かめて置いたもの）
+- 公開から日が浅い版（既定 3 日。クールダウン）
+- 確かめられないもの（一覧が無い・古い、レジストリに届かない、ハッシュが合わない、公開日時が分からない）
+
+止めた・外したことは kanmond に知らせ、通知と履歴（`kanmonctl web`）に残します。誰が頼んだか（npm・pip のプロセスと、その親。Claude Code・Codex から起動された npm かどうか）も記録します。
+
+## 使い方
+
+```bash
+# 1. guard は導入スクリプト・パッケージで入り、専用ユーザーで常駐します（127.0.0.1:18873）
+kanmonctl guard status          # 動いているか、一覧の件数、自分の設定
+
+# 2. 自分の npm・pip を guard に向ける（sudo なしで。~/.npmrc と pip.conf を書き換え、前のファイルは控えを取る）
+kanmonctl guard setup
+kanmonctl guard setup --dry-run # 書き換えた後の中身を見るだけ
+
+# 3. 迂回の見張り（G1・G2）を使うなら、kanmond の設定で [guard] enabled = true にして再起動
+
+# 急いで入れたいとき（公開直後の版など）：最長 60 分の素通し（root だけ）
+sudo kanmonctl guard pause 15m
+sudo kanmonctl guard resume
+
+# やめるとき（前の値に戻す）
+kanmonctl guard remove
+```
+
+止められると、npm は `403 Forbidden` か `notarget`（その版が見えない）、pip は「見つからない」になります。理由は通知と次で分かります。
+
+```bash
+npm view <名前> _kanmonGuard       # パッケージ情報から外した版と理由
+kanmonctl web                      # 履歴（network.kind = package）
+```
+
+## 仕組み
+
+```mermaid
+flowchart LR
+  NPM["npm・pip"] -->|"registry=http://127.0.0.1:18873/npm/<br/>index-url=…/pypi/simple/"| G["kanmon guard<br/>（専用ユーザー）"]
+  G -->|"https・TLS 検証あり"| R["registry.npmjs.org<br/>pypi.org・files.pythonhosted.org"]
+  MS[("悪性パッケージの一覧<br/>kanmond が毎日取得・署名確認")] --> G
+  G -->|"判定（送信元ポート付き）"| K["kanmond"]
+  K --> N["通知・履歴<br/>G3・G3m・G4・G5"]
+  K -. "直接つないだ（迂回）" .-> G1["G1"]
+```
+
+| 道筋 | guard がすること |
+|---|---|
+| npm のパッケージ情報（packument） | 上流から完全な情報を取り、止める版を `versions` から消す。`latest` は残った版の最新の正式版に付け替える。tarball の URL は書き換えない（ロックファイルに `https://registry.npmjs.org/…` のまま残る）。全版が消えたら 403 |
+| npm の tarball | 版をもう一度判定する（ロックファイルで版が固定されていても止める）。上流から取り、`dist.integrity`（sha512。古い版は sha1 の `shasum`）と照合してから返す |
+| PyPI の索引（`/pypi/simple/<名前>/`） | PEP 691（JSON）を上流から取り、止めるファイルを消す。ファイルの URL を guard に向け直す。JSON を受けない古い pip には PEP 503 の HTML で返す |
+| PyPI のファイル | 索引にある（ファイル名と sha256 が両方一致する）ものだけ。版を判定し直し、sha256 と照合してから返す |
+| `npm audit` の問い合わせ | そのまま中継する（判定には使わない） |
+
+- 待ち受けは 127.0.0.1 だけです。Host ヘッダーが 127.0.0.1・localhost 以外の要求は断ります（DNS の付け替えで外のページから使われないため）
+- TLS は開きません。端末に独自の認証局を入れることも、システム拡張を入れることもしません。上流へは検証付きの https でつなぎます（社内の代理 `HTTPS_PROXY` は使います）
+- kanmond（root）とは別のプロセスで、権限なしの専用ユーザー（macOS `_kanmonguard`、Linux `kanmon-guard`）で動きます。外から来るパッケージ情報を root に読ませないためです
+- 判定に外のサービスは使いません。外に依存するのは公開データ（OpenSSF・レジストリ）と kanmon-data の配布だけで、配布物は署名で確かめます
+
+### 判定の順
+
+1. 既知の悪性パッケージの一覧に載る版 → 止める（`malicious`。素通し中も止める）
+2. 公開日時が分からない版 → 止める（`no_time`）
+3. 公開からクールダウン（既定 3 日）未満の版 → 止める（`cooldown`）
+
+一覧が無い・7 日より古いときは、すべての要求を止めます（`unverifiable`、503）。ハッシュが合わないときも止めます（`hash_mismatch`、502）。どちらも素通しでは通りません（一覧が古いときは、素通しの間だけ手元の一覧で照合を続けます）。
+
+### 一時的な素通し
+
+`sudo kanmonctl guard pause 15m` は、root の持ち物のファイル（macOS `/var/run/kanmon-guard.pause`、Linux `/run/kanmon/guard.pause`）に期限を書きます。guard は、root の持ち物で、ほかの人が書けず、リンクでないファイルだけを信じ、期限は最長 60 分に切り詰めます。権限なしで素通しにできると、マルウェアにも止められてしまうためです。素通しが始まると G4 で知らせます。
+
+## kanmond に送るもの
+
+guard は判定ごとに 1 行の JSON を kanmond の guard 用ソケット（macOS `/var/run/kanmond.guard.sock`、Linux `/run/kanmon/guard.sock`）へ送ります。kanmond は guard のユーザーと root からの接続だけを受け、1 行の長さ（4 KiB）と 1 秒あたりの件数（200）に上限を置きます。
+
+kanmond は、判定に付いた送信元ポートから guard へつないだプロセスを引き、`process.*`（親子の `process.parent_chain`・`process.ancestors` を含む）を付けてイベントにします。npm は取り終えるとすぐ終わるので、guard へつないだ接続を見かけた時点でプロセスの情報を取っておきます。
+
+| 判定（`kanmon.guard.decision`） | いつ | ルール |
+|---|---|---|
+| `block` | 止めた（tarball・ファイル、または全版を外したパッケージ情報） | G3（+60）。悪性なら G3m（+40）で critical |
+| `filter` | パッケージ情報から悪性の版だけを外した（ほかの版は入れられる） | G5（+30） |
+| `allow` | 通した tarball・ファイル（素通し中は reason が `paused`） | なし（info で記録） |
+| `pause` | 素通しが始まった（`network.kind = guard`） | G4（+30） |
+
+クールダウンでパッケージ情報から版を外したことは、日常的に起きるので知らせません（tarball を直接頼まれて止めたときは G3）。
+
+## 迂回の見張り（kanmond の `[guard] enabled = true` のとき）
+
+- **G1**（+60）：npm・pnpm・yarn・pip の本体か配下が、`registry.npmjs.org`・`pypi.org`・`files.pythonhosted.org` へ直接つないだ。`--registry` の指定、プロジェクトの `.npmrc`、環境変数での上書き、設定の書き換えで起きます。宛先の名前は DNS・SNI の観測で付けるので、名前が分からない接続（社内の代理の中を通るもの等）には当たりません
+- **G2**（+30）：`~/.npmrc` の `registry=`・pip.conf の `index-url` が guard 以外に変わった、または guard の行が消えた（居座りの走査で読む。既定 1 時間ごと）
+
+`npm publish`・`npm login` は guard を通らないので、レジストリへ直接行ってください（G1 が出ます）。
+
+## 対象外（v0.5.10）
+
+- **uv**：`uv.lock` に代理の URL（`http://127.0.0.1:18873/…`）が残り、ほかの環境で使えなくなるため、guard と G1 の対象から外しています。回避の方法を調べ、無ければロックファイルの検査で守ります【要検証】
+- pnpm・yarn v1：`.npmrc` の `registry=` を読むので guard を通るはずですが、tarball の取得先の扱いは確かめていません【要検証】
+- yarn berry（`.yarnrc.yml`）・bun（`bunfig.toml`）・RubyGems・Go・Composer・コンテナ・Git や URL を直接指定した依存
+- 設定を無視して直接つなぐツール（G1 で知らせるだけで、止めはしません。止めるのは eBPF・Network Extension の段階）
+
+## guard の起動引数
+
+設定ファイルは使いません（kanmond の設定にはトークン等が入りうるので、権限なしの guard には読ませない）。変えるときは launchd の plist（`/Library/LaunchDaemons/com.kanmon.guard.plist`）か systemd のユニット（`kanmon-guard.service`）の引数を変えます。
+
+| 引数 | 既定 | 意味 |
+|---|---|---|
+| `--listen` | `127.0.0.1:18873` | 待ち受け（ループバックだけ） |
+| `--cooldown-days` | 3 | 公開からこの日数より新しい版を止める（0 で無効） |
+| `--mal-file` | macOS `/Library/Application Support/kanmon/mal/mal.kmal.gz`、Linux `/var/cache/kanmon/mal/mal.kmal.gz` | 悪性パッケージの一覧（`.minisig` も読む。1 分ごとに更新を確かめる） |
+| `--mal-pubkey` | 埋め込み | 一覧の署名の公開鍵 |
+| `--mal-max-age-days` | 7 | 一覧がこれより古ければすべて止める |
+| `--events-socket` | 上記 | kanmond の guard 用ソケット（空文字で送らない） |
+| `--pause-file` | 上記 | 素通しのファイル |
+| `--work-dir` | 一時ディレクトリ | 取得中のファイルを置く場所（作ってすぐ名前を消す） |
+| `--max-meta-mb` / `--max-file-mb` | 200 / 500 | パッケージ情報・tarball の上限【要検証：実在の大きいもので調整】 |
+| `--workers` | 16 | 同時に扱う要求の数 |
+
+パッケージ情報は 5 分だけ覚えます（合計 512 MiB まで）。

@@ -54,7 +54,7 @@ detections:
 ## 参照できるフィールド
 | フィールド | 内容 |
 |---|---|
-| `network.kind` / `direction` / `transport` / `scope` | 種別（connect / accept / listen / raw_socket / beacon_report / dns_integrity / bytes_report / persistence / inspect）、方向、tcp / udp / raw / packet / dns、loopback / lan / internet / all |
+| `network.kind` / `direction` / `transport` / `scope` | 種別（connect / accept / listen / raw_socket / beacon_report / dns_integrity / bytes_report / persistence / inspect / package / guard）、方向、tcp / udp / raw / packet / dns、loopback / lan / internet / all |
 | `process.executable` / `name` / `args` / `user` / `uid` | 実行ファイル、引数、ユーザー |
 | `process.code_signature.status` | apple / app_store / developer_id / signed_other / invalid / resources_modified（検証に失敗したが、変わったのはアプリの中のコード以外のファイルだけ。v0.5.5）/ adhoc / unsigned / package / unmanaged / unknown |
 | `process.code_signature.team_id` / `signing_id` / `package` | 署名者、パッケージ名 |
@@ -87,8 +87,10 @@ detections:
 | `kanmon.dga_score` | 自動生成ドメインらしさ（0〜1、ドメインがあるときだけ） |
 | `kanmon.beacon.score` / `n` / `median_interval_s` / `mad_s` | ビーコン（`beacon_report` のみ） |
 | `kanmon.bytes.out` / `window_s` | 1 つの宛先へ窓（既定 10 分）の間に送ったバイト数（`bytes_report` のみ） |
-| `kanmon.persist.kind` / `change` / `detail` / `risky` | 居座りの種類（claude_hook / vscode_folderopen / pth_exec / workflow / git_hook / autostart / rc_pipe）、added / changed / removed、中身の要約、怪しい特徴（network / pipe_shell / inline_code / base64 / tmp_path。workflow は secrets_dump / secrets_send / oidc_token）（`persistence` のみ） |
-| `package.name` / `version` / `type` | 調べたパッケージ（`inspect` のみ。type は pypi / npm） |
+| `kanmon.persist.kind` / `change` / `detail` / `risky` | 居座りの種類（claude_hook / vscode_folderopen / pth_exec / workflow / git_hook / autostart / rc_pipe / pkg_registry（v0.5.10。`registry=…`・`index-url=…` の行だけを読む））、added / changed / removed、中身の要約、怪しい特徴（network / pipe_shell / inline_code / base64 / tmp_path。workflow は secrets_dump / secrets_send / oidc_token）（`persistence` のみ） |
+| `package.name` / `version` / `type` | 調べたパッケージ（`inspect`）、kanmon guard が判定したパッケージ（`package`、v0.5.10）。type は pypi / npm。PyPI の名前は PEP 503 で正規化したもの |
+| `kanmon.guard.decision` / `reason` / `id` / `detail` / `what` / `paused_until` | kanmon guard の判定（`package`・`guard`、v0.5.10）：block（止めた）/ filter（パッケージ情報から悪性の版だけを外した）/ allow（通した）/ pause（素通しが始まった）。理由は malicious / cooldown / no_time / malformed / unverifiable / hash_mismatch / all_removed / paused / ok。`id` は悪性一覧の OSV の id、`what` は tarball / file / meta、`paused_until` は素通しの期限（UNIX 秒）。[docs/guard.md](guard.md) |
+| `kanmon.guard_active` | kanmond の `[guard] enabled = true`（npm・pip が guard を通る前提）。G1・G2 の前提（v0.5.10） |
 | `kanmon.inspect.features` / `count` / `base_version` | 差分から拾った特徴の一覧（[docs/inspect.md](inspect.md)）、所見の件数、比較した版（`inspect` のみ） |
 | `kanmon.persist.module` | `.pth` が最初に読み込むモジュールのトップレベル名（`persistence` の pth_exec のみ） |
 | `kanmon.persist_recent` | 直近（既定 24 時間）に、起動のたびに動く仕掛けが追加・変更された種類（pth_exec・claude_hook・vscode_folderopen・git_hook・rc_pipe・autostart）。通信のイベント（`connect`）に付く |
@@ -192,6 +194,17 @@ detections:
 結び付ける期間は `[persistence] recent_window_s`（既定 24 時間）。Python 環境やプロジェクトの単位では結び付けず、種類の単位で見る（venv の python は実体の実行ファイルに解決されるため）。
 
 監視リスト（`dns.watch_domains`）の既定値は、パッケージ配布元（npm・PyPI・crates.io 等）、GitHub、Hugging Face、AI ベンダーの API、主要なログイン画面です。
+
+### kanmon guard（`75-guard.yaml`、v0.5.10）
+`network.kind` が `package` のイベントは kanmon guard の判定、`guard` は一時的な素通しの始まり。G1・G2 は `kanmon.guard_active` のときだけ当たる。仕組みは [docs/guard.md](guard.md)。
+
+| ID | 内容 | 点 |
+|---|---|---|
+| G1 | guard を使う設定なのに、npm・pnpm・yarn・pip（本体か配下）が `registry.npmjs.org`・`pypi.org`・`files.pythonhosted.org` へ直接つないだ（uv と guard 自身は除く） | +60 |
+| G2 | `~/.npmrc`・pip.conf の取得先が guard 以外に変わった、または guard の行が消えた | +30 |
+| G3 / G3m | guard が止めた / 止めたのは既知の悪性パッケージ（合わせて critical） | +60 / +40 |
+| G4 | 一時的な素通しが始まった | +30 |
+| G5 | パッケージ情報から既知の悪性の版だけを外した（ほかの版は入れられる） | +30 |
 
 ### パッケージの更新の検査（`70-inspect.yaml`）
 イベントの `network.kind` は `inspect`。`kanmonctl inspect` が作り、特徴（I1〜I26）と組み合わせ（IC1〜IC6）で点数を付ける。一覧と点数は [docs/inspect.md](inspect.md)。

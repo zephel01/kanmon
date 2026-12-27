@@ -41,6 +41,7 @@ It then alerts you on suspicious traffic and **explains why** it flagged it. Det
 - 📈 **Deviation from each process's usual pattern**: kanmon learns, per process, the destinations, hours, child processes and upload volume it usually has, and scores a process only when its pattern has been stable and it suddenly does something different. Browsers and other processes that visit new places every day are left out, so this is far quieter than flagging every first-seen destination
 - 🛰️ **Destination network type**: kanmon looks up the destination's AS locally and tells cloud, CDN and residential networks apart. It scores non-browser processes connecting straight to residential IPs (such as hijacked home PCs used as proxies), connecting to bare IPs without a name lookup, or reaching an AS they have never used. The country is recorded but not used for scoring. The data is fetched weekly from [kanmon-data](https://github.com/zephel01/kanmon-data) (source: iptoasn.com)
 - ☠️ **Known malicious packages**: kanmon fetches the OpenSSF Malicious Packages list (npm and PyPI) daily from kanmon-data, checks its signature and keeps it locally. `kanmonctl inspect` marks a listed version critical without fetching or downloading it, and `kanmonctl mal check` checks names only. Package names are never sent anywhere
+- 🚧 **Stop it before install (kanmon guard)**: point npm and pip at a local registry proxy (127.0.0.1 only) and it stops known-malicious packages and freshly published versions (3 days by default) before they are installed. It also stops anything it cannot verify. It does not open TLS and installs no custom certificate or system extension. Decisions are made locally and record who asked (for example npm run by Claude Code or Codex). Connecting to the registry directly, bypassing the guard, is reported
 - 🔬 **Package update inspection**: `kanmonctl inspect pypi:name==version` diffs a release against the previous one and looks for what stealers tend to add (`.pth` startup hooks, install scripts, environment harvesting, credential paths, hidden URLs, blockchain RPC endpoints, …). Nothing is executed or unpacked to disk
 - 📦 **Upload volume**: judges how much was sent together with the files the process has open (`.env`, `.git` objects, GGUF, …) and the destination, so a model upload is told apart from exfiltration
 - 📡 **Beacon detection**: statistical periodicity scoring catches C2 check-ins, including ones relayed through legitimate cloud services
@@ -127,12 +128,16 @@ flowchart LR
   MP --> MS[("List<br/>stored locally")]
   MS --> IN
   MS --> MC
+  PM["npm, pip"] --> GD["kanmon guard<br/>registry proxy<br/>127.0.0.1 only, own user"]
+  MS --> GD
+  GD -- "decision and source port" --> F
   D --> IN
   M --> WB
 ```
 - kanmond fetches external data over https and checks signatures or SHA-256 before using it. Package names and connection records are never sent anywhere
 - `kanmonctl inspect` runs separately from kanmond and checks the diff it downloads from PyPI or npm with the same rule format (`70-inspect.yaml`). A version on the known-malicious list is marked critical without fetching or downloading it
 - `kanmonctl web` reads history from the status socket and shows it in your browser (read-only)
+- kanmon guard runs as a separate process under its own unprivileged user. It sends each decision to kanmond, which finds the requesting process and its parents from the source port
 
 ## Example rule
 ```yaml
@@ -170,6 +175,15 @@ kanmonctl mal status                                       # count, build time, 
 ```
 It downloads the given version and the previous one from the registry (PyPI or npm), verifies their hashes, and reads only what was added. Exit code is 2 for warn and 3 for critical, so it can gate CI or an update. kanmond fetches the list daily and checks its signature before storing it ([docs/mal-data.md](docs/mal-data.md), Japanese). A single trait scores low; combinations such as "runs automatically + sends somewhere" score high. Details (Japanese): [docs/inspect.md](docs/inspect.md).
 
+## Stop npm and pip installs before they happen (kanmon guard)
+```bash
+kanmonctl guard setup            # point your ~/.npmrc and pip.conf at the guard (127.0.0.1:18873); no sudo
+kanmonctl guard status           # running?, list size, your settings
+sudo kanmonctl guard pause 15m   # temporary pass-through when you are in a hurry (max 60 min; the malicious list and hashes still apply)
+kanmonctl guard remove           # restore the previous values
+```
+The guard removes blocked versions from package metadata and moves `latest` to the newest remaining version. Even when a lockfile pins a version, it judges the tarball or file again before handing it over and checks it against the hash the registry recorded. Lockfiles keep `registry.npmjs.org` as the source. Blocks (G3, G3m), malicious versions removed from metadata (G5) and pass-through (G4) show up in alerts and history. With `[guard] enabled = true` in kanmond's settings, connecting to the registry directly (G1) and changes to the configured registry (G2) are reported too. uv is not covered in v0.5.10. Details (Japanese): [docs/guard.md](docs/guard.md).
+
 ## View history in the browser
 ```bash
 kanmonctl web            # opens your browser; Ctrl-C to stop (no sudo needed)
@@ -201,7 +215,8 @@ Equal values get equal tokens (`IP-1`, `host-1`, `USER-1`, …). Loopback and do
 - [x] Exfiltration volume detection (V rules), destination AS and network type
 - [x] Browser history viewer (history, process tree)
 - [x] Local check against known malicious packages (OpenSSF)
-- [ ] kanmon guard: a local registry proxy (npm, pip) that stops malicious or freshly published versions before install
+- [x] kanmon guard: a local registry proxy (npm, pip) that stops malicious or freshly published versions before install
+- [ ] Local LLM model checks (scan new GGUF files and templates with hf-model-audit and link them to network activity)
 - [ ] Lockfile checks (package-lock, pnpm-lock, uv.lock)
 - [ ] Newly-registered-domain feeds, syslog / SIEM integration
 

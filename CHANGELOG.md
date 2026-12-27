@@ -6,6 +6,29 @@
 
 ## [Unreleased]
 
+## [0.5.10] - 2026-12-27
+### 追加
+- kanmon guard：npm・pip を入れる前に止める、手元のレジストリの代理（新しい実行ファイル `kanmon-guard`、[docs/guard.md](docs/guard.md)）
+  - 127.0.0.1:18873 だけで待ち受け、権限なしの専用ユーザー（macOS `_kanmonguard`、Linux `kanmon-guard`）で常駐する。TLS は開かず、独自の証明書・システム拡張も使わない。上流へは検証付きの https
+  - 既知の悪性パッケージ（v0.5.9 の一覧）と、公開から 3 日未満の版（クールダウン、`--cooldown-days`）を止める。公開日時が分からない・一覧が無いか 7 日より古い・上流に届かない・ハッシュが合わないときも止める
+  - npm：パッケージ情報から止める版を消し、`latest` を残った版に付け替える。tarball の URL は書き換えないので、ロックファイルの取得先は `registry.npmjs.org` のまま。tarball は版を判定し直し、integrity と照合してから返す（ロックファイルで固定した版も止める）。外した版と理由は `npm view <名前> _kanmonGuard` で見られる
+  - pip：PEP 691（JSON）と PEP 503（HTML）の索引から止めるファイルを消し、ファイルの URL を guard に向け直す。ファイルは索引と sha256 が一致するものだけを、判定し直してから返す
+  - 一時的な素通し `sudo kanmonctl guard pause 15m`（root だけ、最長 60 分）。素通し中もハッシュと悪性の一覧は見る
+- kanmond：guard の判定を受けるソケット（guard のユーザーと root からだけ）。送信元ポートから、頼んだプロセスと親子（Claude Code・Codex の配下の npm 等）を引いてイベント（`network.kind = package`・`guard`）にする
+- 検知ルール `75-guard.yaml`：G1（guard を使う設定なのに npm・pip がレジストリへ直接つないだ）、G2（`~/.npmrc`・pip.conf の取得先が guard 以外に変わった）、G3・G3m（止めた・止めたのは悪性）、G4（素通しが始まった）、G5（パッケージ情報から悪性の版だけを外した）。G1・G2 は `[guard] enabled = true` のときだけ
+- 居座りの走査に `pkg_registry`（`~/.npmrc` の `registry=`・pip.conf の `index-url` の行だけを読む。トークン等は読まない）。走査の範囲が広がったので、初回は基準を取り直す
+- `kanmonctl guard setup`（`--dry-run`・`--npm-only`・`--pip-only`）・`remove`・`status`・`pause`・`resume`
+- イベントのフィールド `kanmon.guard.*`・`kanmon.guard_active`。`package.*` を guard の判定にも使う
+- 導入スクリプト・deb・rpm に kanmon-guard（launchd の `com.kanmon.guard`・systemd の `kanmon-guard.service`、専用ユーザーの作成）
+- ハーネスにケース Y（guard を nobody で動かし、テスト用の悪性一覧で止まること・G1・G4 を確かめる。悪性のコードは使わない）
+
+### 変更
+- レジストリからの取得処理（https のみ・許可ホスト・TLS 検証）を新しいクレート kanmon-net に移し、inspect と guard で共有した。環境変数の代理（`HTTPS_PROXY`）を使うようにした
+- README（日英）の仕組みの図とロードマップに guard を足した。ロードマップにローカル LLM のモデルの検査を足した
+
+### 修正
+- Linux の systemd で動かしたとき、悪性パッケージの一覧の置き場所（`/var/cache/kanmon/mal`）に書けなかった（`ProtectSystem=strict` のため）。ユニットに `CacheDirectory=kanmon` を足した
+
 ## [0.5.9] - 2026-12-27
 ### 追加
 - 既知の悪性パッケージの一覧との照合（OpenSSF Malicious Packages、npm・PyPI）
