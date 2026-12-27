@@ -1,7 +1,11 @@
 name: ci
 on:
+  # ブランチへの push と PR で同じコミットを二重に走らせない（macOS のランナーが足りず取り消されていた）。
+  # main への push（マージ）と PR だけで走らせる。PR を作る前に CI を回したいときは手動で起動する
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
