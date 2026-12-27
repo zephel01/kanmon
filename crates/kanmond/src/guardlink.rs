@@ -34,7 +34,11 @@ fn capture(caps: &Captures, client: u16, guard: u16) {
     if caps.lock().map(|m| m.contains_key(&client)).unwrap_or(true) {
         return;
     }
-    let Some(pid) = crate::sockets::guard_client_pid(client, guard) else { return };
+    let t0 = Instant::now();
+    let Some(pid) = crate::sockets::guard_client_pid(client, guard) else {
+        capture_failed(client, "接続の一覧に見つからない", t0);
+        return;
+    };
     let mut chain = vec![];
     let mut cur = pid;
     for _ in 0..9 {
@@ -47,6 +51,7 @@ fn capture(caps: &Captures, client: u16, guard: u16) {
         cur = next;
     }
     if chain.is_empty() {
+        capture_failed(client, &format!("pid {pid} の情報を読めない"), t0);
         return;
     }
     if let Ok(mut m) = caps.lock() {
@@ -56,6 +61,15 @@ fn capture(caps: &Captures, client: u16, guard: u16) {
         if m.len() < CAPTURE_MAX {
             m.insert(client, Capture { pid, chain, at: Instant::now() });
         }
+    }
+}
+
+/// 頼み手を探せなかったことを、起動から 20 回まで記録する（原因の調べ用。多いと埋もれるので上限を置く）
+fn capture_failed(client: u16, why: &str, t0: Instant) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    if N.fetch_add(1, Ordering::Relaxed) < 20 {
+        crate::logln!("guard の頼み手を探せません（送信元ポート {client}：{why}、{} ms）", t0.elapsed().as_millis());
     }
 }
 
