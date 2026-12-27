@@ -1,0 +1,30 @@
+name: ci-retry
+# ci が、ランナーが付かずに取り消されたジョブ（GitHub の macOS が混んでいるとき）で終わったら、
+# そのジョブだけを再実行する。上限に達したら macOS を Intel に替えて起動し直す（.github/scripts/ci_retry.py）。
+# PR のコードは取り出さず、main のスクリプトだけを使う
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+permissions:
+  actions: write
+  contents: read
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: ランナーが付かなかったジョブだけを再実行する
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: python3 .github/scripts/ci_retry.py

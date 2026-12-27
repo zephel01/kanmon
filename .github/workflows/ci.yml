@@ -6,6 +6,16 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      macos:
+        description: macOS のランナー（arm64 が混んでいるときは Intel に替える。ci-retry が使う）
+        type: choice
+        options: [macos-latest, macos-15-intel, macos-15, macos-26]
+        default: macos-latest
+      only_macos:
+        description: macOS のジョブだけを走らせる
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -13,8 +23,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # 手動起動では macOS の種類を選べる（only_macos なら Linux を省く）
+        os: ${{ fromJSON(inputs.only_macos && format('["{0}"]', inputs.macos) || format('["ubuntu-latest","{0}"]', inputs.macos || 'macos-latest')) }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -32,12 +44,17 @@ jobs:
           shellcheck -x -S warning packaging/launchd-lib.sh packaging/install-macos.sh packaging/install-linux.sh packaging/build-check.sh macos/install-app.sh tests/harness/launchd_lib_test.sh tests/harness/build_check_test.sh
           tests/harness/launchd_lib_test.sh
           tests/harness/build_check_test.sh
+      - name: ci の再実行の判定（ci_retry.py）
+        if: runner.os == 'Linux'
+        run: python3 .github/scripts/ci_retry_test.py
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
   # Linux のパッケージを作り、実際にコンテナに入れて確かめる（リリースと同じ作り方）
   package-deb:
+    if: ${{ !inputs.only_macos }}
     runs-on: ubuntu-22.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -58,7 +75,9 @@ jobs:
           done
 
   package-rpm:
+    if: ${{ !inputs.only_macos }}
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     container: almalinux:9
     steps:
       - name: ビルドに要るもの（libpcap-devel は CRB にある）
@@ -79,6 +98,7 @@ jobs:
   package-rpm-install:
     needs: package-rpm
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -93,7 +113,8 @@ jobs:
           done
 
   macos-app:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos || 'macos-latest' }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: SwiftUI のマクロを使っていないか（Command Line Tools ではビルドできないため）
