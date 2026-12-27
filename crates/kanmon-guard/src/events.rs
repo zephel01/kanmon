@@ -5,7 +5,7 @@
 
 use crate::handler::Decision;
 use serde_json::{json, Value};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
@@ -32,29 +32,59 @@ pub fn decision_line(d: &Decision, client_port: Option<u16>, ts: i64) -> Value {
     })
 }
 
-/// 新しい接続の知らせ（判定の前に送り、kanmond に頼んだプロセスを探してもらう）
-pub fn client_line(port: u16, ts: i64) -> Value {
-    json!({"v": 1, "type": "client", "ts": ts, "client_port": port})
+/// 新しい接続の知らせ（判定の前に送り、kanmond に頼んだプロセスを探してもらう）。`ack` は返事を待つ印
+pub fn client_line(port: u16, ts: i64, ack: bool) -> Value {
+    if ack {
+        json!({"v": 1, "type": "client", "ts": ts, "client_port": port, "ack": true})
+    } else {
+        json!({"v": 1, "type": "client", "ts": ts, "client_port": port})
+    }
 }
+
+/// 返事を待つ上限。kanmond が探すのは macOS で 50〜100 ms、Linux で数 ms
+pub const ACK_WAIT: Duration = Duration::from_millis(300);
 
 pub fn pause_line(until: i64, ts: i64) -> Value {
     json!({"v": 1, "type": "pause", "ts": ts, "until": until})
 }
 
 #[derive(Clone)]
-pub struct Sender(Option<SyncSender<Value>>);
+pub struct Sender(Option<SyncSender<Value>>, Option<PathBuf>);
 
 impl Sender {
     pub fn none() -> Self {
-        Sender(None)
+        Sender(None, None)
     }
 
     /// 送り手のスレッドを立てる。`path` が None なら送らない
     pub fn start(path: Option<PathBuf>) -> Self {
-        let Some(path) = path else { return Sender(None) };
+        let Some(path) = path else { return Sender(None, None) };
         let (tx, rx) = sync_channel::<Value>(1000);
-        let _ = std::thread::Builder::new().name("events".into()).spawn(move || run(path, rx));
-        Sender(Some(tx))
+        let p = path.clone();
+        let _ = std::thread::Builder::new().name("events".into()).spawn(move || run(p, rx));
+        Sender(Some(tx), Some(path))
+    }
+
+    /// 新しい接続を知らせ、kanmond が頼んだプロセスを探し終えるのを待つ（最大 ACK_WAIT）。
+    /// 頼み手（npm 等）はこの間、応答を待っているので終わらない。kanmond が無い・返事が無いときは待たずに進む。
+    /// 待てたら true
+    pub fn announce(&self, port: u16, ts: i64) -> bool {
+        let Some(path) = &self.1 else { return false };
+        let Ok(mut s) = UnixStream::connect(path) else {
+            // 古い kanmond・止まっているとき：いつもの送り方で知らせだけ送る
+            self.send(client_line(port, ts, false));
+            return false;
+        };
+        let _ = s.set_write_timeout(Some(ACK_WAIT));
+        let _ = s.set_read_timeout(Some(ACK_WAIT));
+        let mut line = client_line(port, ts, true).to_string();
+        line.push('\n');
+        if s.write_all(line.as_bytes()).is_err() {
+            return false;
+        }
+        let mut r = BufReader::new(s.take(64));
+        let mut buf = String::new();
+        r.read_line(&mut buf).is_ok_and(|_| buf.trim() == "ok")
     }
 
     pub fn send(&self, v: Value) {

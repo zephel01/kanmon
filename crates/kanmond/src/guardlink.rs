@@ -6,9 +6,9 @@
 //! - 1 行の長さ・1 秒あたりの件数に上限を置く（溢れたら捨てる）
 
 use anyhow::{Context, Result};
-use kanmon_core::guard::{parse_msg, GuardMsg, MSG_MAX};
+use kanmon_core::guard::{parse_msg, wants_ack, GuardMsg, MSG_MAX};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{SyncSender, TrySendError};
@@ -122,6 +122,8 @@ fn handle(s: UnixStream, list: &[u32], tx: &SyncSender<GuardMsg>, caps: &Capture
         crate::logln!("guard のソケット：許可していない uid {:?} からの接続を閉じました", uid);
         return;
     }
+    // 返事（探し終えた）を書くための片割れ
+    let mut w = s.try_clone().ok();
     let mut r = BufReader::new(s);
     let mut buf = vec![];
     let mut window = Instant::now();
@@ -151,6 +153,12 @@ fn handle(s: UnixStream, list: &[u32], tx: &SyncSender<GuardMsg>, caps: &Capture
                 };
                 if let Some(p) = port {
                     capture(caps, p, guard_port);
+                }
+                // guard は探し終えるまで応答を待っている（頼み手が終わらないうちに探すため）
+                if matches!(m, GuardMsg::Client { .. }) && wants_ack(line.trim_end()) {
+                    if let Some(w) = w.as_mut() {
+                        let _ = w.write_all(b"ok\n");
+                    }
                 }
                 if let Err(TrySendError::Full(_)) = tx.try_send(m) {
                     dropped += 1;
@@ -218,6 +226,17 @@ mod tests {
         let m = rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
         assert_eq!(m, GuardMsg::Pause { ts: 1, until: 99 });
         assert!(rx.try_recv().is_err());
+        // 返事を待つ知らせには「ok」を返す（探せなくても返す）
+        let mut c = UnixStream::connect(&p).unwrap();
+        writeln!(c, r#"{{"v":1,"type":"client","ts":2,"client_port":65000,"ack":true}}"#).unwrap();
+        c.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+        let mut got = String::new();
+        BufReader::new(c.try_clone().unwrap()).read_line(&mut got).unwrap();
+        assert_eq!(got, "ok\n");
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap(),
+            GuardMsg::Client { ts: 2, client_port: 65000 }
+        );
         assert!(allowed(0, &[]));
         assert!(!allowed(4_000_000_000, &[1]));
         assert_eq!(uid_of("root"), Some(0));

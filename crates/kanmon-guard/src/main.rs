@@ -119,7 +119,7 @@ fn serve_one(st: &State, f: &dyn kanmon_net::Fetcher, ev: &events::Sender, mut r
     // 判定の前に、新しい接続を kanmond に知らせる（頼んだプロセスが動いているうちに探してもらう）
     if let Some(p) = port {
         if (path.starts_with("/npm/") || path.starts_with("/pypi/")) && first_seen(p) {
-            ev.send(events::client_line(p, st.now()));
+            ev.announce(p, st.now());
         }
     }
     let mut body = vec![];
