@@ -361,6 +361,10 @@ pub struct KanmonInfo {
     /// kanmon 自身の履歴ビューア（root が持つ所に入れた kanmonctl の、ループバックでの待受）。v0.5.8
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own_viewer: bool,
+    /// kanmon guard 自身（root だけが書ける決まった場所の kanmon-guard を、guard の専用ユーザーで動かしたもの）が
+    /// レジストリへ https でつないだ接続なら true。S2・S3 を付けない（v0.5.10）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_guard: bool,
     /// 学習期間中か
     #[serde(default)]
     pub learning: bool,

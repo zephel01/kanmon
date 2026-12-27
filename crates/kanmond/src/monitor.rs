@@ -102,6 +102,8 @@ pub struct Monitor {
     guard_pending: Vec<(kanmon_core::guard::GuardMsg, Instant)>,
     /// guard へつないだ接続の送信元ポート → プロセス（走査で見えたもの。短い接続でも引けるよう 30 秒覚える）
     guard_ports: HashMap<u16, (ev::Process, Instant)>,
+    /// guard の専用ユーザーの uid（kanmon guard 自身の接続を見分けるため）
+    guard_uid: Option<u32>,
     pub print: bool,
 }
 
@@ -328,6 +330,7 @@ impl Monitor {
             guard_rx,
             guard_pending: vec![],
             guard_ports: HashMap::new(),
+            guard_uid: crate::guardlink::uid_of(&cfg.guard.user),
             print: false,
             cfg,
         })
@@ -683,6 +686,12 @@ impl Monitor {
         }
         let dest_key = netclass::dest_key(None, remote_ip.as_ref());
         e.kanmon.dest_key = dest_key.clone();
+        // kanmon guard 自身の上流への接続（決まった場所の guard を専用ユーザーで動かし、443 へ）
+        e.kanmon.own_guard = kind == "connect"
+            && self.guard_uid.is_some()
+            && e.process.uid == self.guard_uid
+            && s.remote.is_some_and(|r| r.port() == 443)
+            && e.process.executable.as_deref().is_some_and(crate::identity::is_own_guard_binary);
         match kind {
             "connect" => {
                 if let Some(dk) = &dest_key {
