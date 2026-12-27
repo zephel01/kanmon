@@ -32,6 +32,8 @@
 | `[persistence] watch_s` / `recent_window_s` | 60 / 86400 | site-packages の更新時刻を見る間隔（変わったら走査し直す。0 で無効）/ 仕掛けが増えてから通信と結び付けて見る期間 |
 | `[jsonl] rotate` / `keep_days` / `compress` | `daily` / 14 / true | `daily` は日付が変わると `events.YYYY-MM-DD.jsonl` に切り替え、`keep_days` 日残す（同じ日に `max_mb` を超えたら番号付き）。`compress` なら前の日のファイルを `events.YYYY-MM-DD.jsonl.gz` にする（`kanmonctl alerts`・`replay` はそのまま読める。`zcat` でも読める）。`size` にすると `events.jsonl.1` … `.keep` のサイズごと（圧縮しない）。v0.5.5 までの既定は `size` / 30 |
 | `[log] path` / `keep_days` / `compress` | macOS `/Library/Logs/kanmon/kanmond.log`、Linux 空（journald） / 14 / true | kanmond の動作ログ。日付が変わると `kanmond.YYYY-MM-DD.log` に切り替え（`compress` なら `.log.gz`）、`keep_days` 日残す |
+| `[mal] enabled` / `url` / `refresh_hours` | true / kanmon-data の Release「mal-data」/ 24 | 既知の悪性パッケージの一覧（OpenSSF Malicious Packages、npm・PyPI）を毎日取る。`.sha256` を先に取り、変わっていれば本体と署名（`.minisig`）を取って確かめる。作成時刻が手元より古いもの（巻き戻し）は使わない。kanmond 自身は読まず、`kanmonctl inspect`・`kanmonctl mal` が読む |
+| `[mal] dir` / `file` / `pubkey` | macOS `/Library/Application Support/kanmon/mal`、Linux `/var/cache/kanmon/mal` / 空 / 埋め込み | 置き場所（誰でも読める）/ 手元のファイルを使うとき（`<file>.minisig` も要る。書くと取得しない）/ 署名の公開鍵（minisign、base64）。署名の無い・合わない一覧は使わない |
 | `[dns] private_ok_suffixes` | 空 | プライベート IP に解決されても知らせない接尾辞（社内ドメイン等）。`.local`・`.test`・`ts.net` 等は最初から対象外 |
 
 ## 更新・起動・停止

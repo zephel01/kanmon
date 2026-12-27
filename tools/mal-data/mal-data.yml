@@ -1,0 +1,95 @@
+# 毎日 OpenSSF Malicious Packages（OSV 形式、Apache-2.0）を取り、kanmon の build_mal.py で KMAL1 に縮めて、
+# minisign で署名し、Release「mal-data」の添付ファイル（mal.kmal.gz・.minisig・.sha256）を差し替える。
+# 利用者の kanmond はこの Release から取り、署名を確かめてから使う。
+# 控えは zephel01/kanmon の tools/mal-data/mal-data.yml。
+#
+# 要る設定（kanmon-data の Settings）：
+# - Secrets の MINISIGN_SECRET_KEY：minisign 2 の `minisign -G -W` で作った秘密鍵ファイルの中身（SLH-DSA、パスワードなし）
+# - Variables の MINISIGN_PUBLIC_KEY：公開鍵（base64 の 1 行。kanmon の DEFAULT_PUBKEY と同じ）
+name: mal-data
+
+on:
+  schedule:
+    - cron: "43 19 * * *" # 毎日 4:43（日本時間）
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mal-data
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: kanmon（変換スクリプト）を取得
+        uses: actions/checkout@v4
+        with:
+          repository: zephel01/kanmon
+          ref: main
+          path: kanmon
+          persist-credentials: false
+
+      - name: OpenSSF Malicious Packages を取得（npm・PyPI だけ）
+        run: |
+          set -euo pipefail
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/ossf/malicious-packages.git mp
+          git -C mp sparse-checkout set osv/malicious/npm osv/malicious/pypi
+          git -C mp log -1 --format='元データ %H %cI'
+
+      - name: KMAL1 に変換
+        run: |
+          set -euo pipefail
+          python3 kanmon/tools/mal-data/build_mal.py --osv mp/osv --out mal.kmal.gz | tee build.log
+          # 途中で切れたデータを配らない（2026-12 時点で npm 約 22 万件・PyPI 約 1.2 万件）
+          n=$(sed -n 's/.* lines \([0-9]*\) .*/\1/p' build.log)
+          test "${n:-0}" -ge 150000
+
+      - name: 署名
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PUBLIC_KEY: ${{ vars.MINISIGN_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$MINISIGN_SECRET_KEY" && test -n "$MINISIGN_PUBLIC_KEY"
+          # 鍵は minisign 2 の SLH-DSA。Ubuntu の apt の minisign（0.11）では扱えないので、2.0.1 を元のソースから作る
+          sudo apt-get -o Acquire::Retries=5 update || echo '::warning::apt-get update が一部失敗（取れた一覧で続ける）'
+          sudo apt-get -o Acquire::Retries=5 install -y libsodium-dev cmake pkg-config
+          git clone -q --depth 1 --branch 2.0.1 https://github.com/jedisct1/minisign.git "$RUNNER_TEMP/minisign-src"
+          test "$(git -C "$RUNNER_TEMP/minisign-src" rev-parse HEAD)" = "b9f8a1081cf14b19db99268af3a03288a9bd3f63"
+          cmake -S "$RUNNER_TEMP/minisign-src" -B "$RUNNER_TEMP/minisign-build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/minisign-build" -j 2
+          M="$RUNNER_TEMP/minisign-build/minisign"
+          "$M" -v
+          umask 077
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/mal.key"
+          newest=$(sed -n 's/.* newest \([0-9]*\) .*/\1/p' build.log)
+          "$M" -S -s "$RUNNER_TEMP/mal.key" -m mal.kmal.gz -x mal.kmal.gz.minisig -t "kanmon mal-data KMAL1 newest=$newest"
+          rm -f "$RUNNER_TEMP/mal.key"
+          # 配る前に、公開鍵で確かめる
+          "$M" -V -P "$MINISIGN_PUBLIC_KEY" -m mal.kmal.gz -x mal.kmal.gz.minisig
+
+      - name: 変わっていれば Release を差し替える
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          new=$(cut -d' ' -f1 mal.kmal.gz.sha256)
+          if ! gh release view mal-data -R "$REPO" >/dev/null 2>&1; then
+            gh release create mal-data -R "$REPO" --title "Malicious packages (KMAL1)" --latest=false \
+              --notes "kanmon 用の既知の悪性パッケージの一覧（npm・PyPI）。元データ: OpenSSF Malicious Packages（Apache-2.0）。毎日更新。minisign で署名。"
+          fi
+          old=$(gh release download mal-data -R "$REPO" -p mal.kmal.gz.sha256 -O - 2>/dev/null | cut -d' ' -f1 || true)
+          if [ "$new" = "$old" ]; then
+            echo "変化なし（$new）"
+            exit 0
+          fi
+          # 本体 → 署名 → .sha256 の順に差し替える。途中で取った kanmond は署名か SHA-256 が合わず、前回分を使い続ける
+          gh release upload mal-data -R "$REPO" --clobber mal.kmal.gz
+          gh release upload mal-data -R "$REPO" --clobber mal.kmal.gz.minisig
+          gh release upload mal-data -R "$REPO" --clobber mal.kmal.gz.sha256
+          echo "更新 $old → $new"

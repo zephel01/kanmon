@@ -47,6 +47,7 @@ pub struct Monitor {
     asn: Option<kanmon_core::asn::AsnDb>,
     asn_dirty: Arc<AtomicBool>,
     last_asn: Option<Instant>,
+    last_mal: Option<Instant>,
     notifier: Notifier,
     prev: HashSet<Key>,
     first_tick: bool,
@@ -254,6 +255,7 @@ impl Monitor {
             asn,
             asn_dirty: Arc::new(AtomicBool::new(false)),
             last_asn: None,
+            last_mal: None,
             notifier,
             prev: HashSet::new(),
             first_tick: true,
@@ -413,6 +415,15 @@ impl Monitor {
                 if crate::asndata::refresh(&cfg) {
                     flag.store(true, Ordering::SeqCst);
                 }
+            });
+        }
+        // 既知の悪性パッケージの一覧（6 時間ごとに期限を確認。取り直しは既定 24 時間ごと、別スレッド）。
+        // kanmond 自身は読まない（kanmonctl inspect・mal が読む）
+        if self.cfg.mal.enabled && self.last_mal.is_none_or(|t| t.elapsed() > Duration::from_secs(6 * 3600)) {
+            self.last_mal = Some(Instant::now());
+            let cfg = self.cfg.clone();
+            std::thread::spawn(move || {
+                crate::maldata::refresh(&cfg);
             });
         }
         if self.asn_dirty.swap(false, Ordering::SeqCst) {
@@ -768,7 +779,7 @@ impl Monitor {
             out: d.bytes,
             window_s: self.cfg.volume.window_s,
             open_size: sum.total_size,
-            out_per_open: (sum.total_size > 0).then(|| d.bytes as f64 / sum.total_size as f64),
+            out_per_open: (sum.total_size > 0).then_some(d.bytes as f64 / sum.total_size as f64),
             own_profile_only: e
                 .process
                 .executable

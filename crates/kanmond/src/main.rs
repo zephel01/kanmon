@@ -24,6 +24,7 @@ mod dnswatch;
 mod feeds;
 mod identity;
 mod logfile;
+mod maldata;
 mod monitor;
 mod notify;
 mod persistwatch;

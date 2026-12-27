@@ -23,6 +23,7 @@ detections:
   - { id: I18, name: burst_release, points: 10, kinds: [inspect], description: "前の版から 2 時間以内の公開", when: { field: kanmon.inspect.features, op: in, value: [burst_release] } }
   - { id: I19, name: publisher_changed, points: 15, kinds: [inspect], description: "公開した人が前の版と違う（npm）", when: { field: kanmon.inspect.features, op: in, value: [publisher_changed] } }
   - { id: I20, name: attestation_dropped, points: 20, kinds: [inspect], description: "前の版にあった証明（attestation）が無い（npm）", when: { field: kanmon.inspect.features, op: in, value: [attestation_dropped] } }
+  - { id: I26, name: known_malicious, points: 100, kinds: [inspect], description: "既知の悪性パッケージ（OpenSSF Malicious Packages に載っている。本体の版、または新しく増えた依存）", when: { field: kanmon.inspect.features, op: in, value: [known_malicious] } }
 
   - id: IC1
     name: autorun_and_send
