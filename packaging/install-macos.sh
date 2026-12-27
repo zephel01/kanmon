@@ -3,6 +3,8 @@
 # 旧名 netmon が入っている場合は、設定・拒否リスト・DB（学習期間とベースライン）を引き継ぎ、
 # 旧デーモンを止めて旧バイナリと plist を外す。旧データと旧ログは消さずに残す。
 set -euo pipefail
+# 途中で止まったときに、どこで止まったかを出す（set -e で黙って終わらないように）
+trap 'echo "エラー: install-macos.sh の $LINENO 行目で止まりました（終了コード $?）" >&2' ERR
 cd "$(dirname "$0")/.."
 [ "$(id -u)" = 0 ] || { echo "sudo で実行してください"; exit 1; }
 # shellcheck source=packaging/build-check.sh
@@ -61,28 +63,46 @@ launchd_start system com.kanmon.kanmond $P/Library/LaunchDaemons/com.kanmon.kanm
 
 # ---- kanmon guard（npm・PyPI の代理、v0.5.10）。専用ユーザー _kanmonguard で動かす
 GU=_kanmonguard
-if [ -z "$P" ] && ! dscl . -read "/Users/$GU" >/dev/null 2>&1; then
-  # 400〜499 で、ユーザーとグループの両方に空いている番号を使う（システム用の範囲）
-  gid=""
-  for id in $(seq 420 499); do
-    if ! dscl . -list /Users UniqueID | awk '{print $2}' | grep -qx "$id" \
-       && ! dscl . -list /Groups PrimaryGroupID | awk '{print $2}' | grep -qx "$id"; then gid=$id; break; fi
-  done
-  [ -n "$gid" ] || { echo "_kanmonguard に使える番号がありません" >&2; exit 1; }
-  dscl . -create "/Groups/$GU" PrimaryGroupID "$gid"
-  dscl . -create "/Groups/$GU" RealName "kanmon guard"
-  dscl . -create "/Users/$GU" UniqueID "$gid"
-  dscl . -create "/Users/$GU" PrimaryGroupID "$gid"
-  dscl . -create "/Users/$GU" UserShell /usr/bin/false
-  dscl . -create "/Users/$GU" NFSHomeDirectory /var/empty
-  dscl . -create "/Users/$GU" RealName "kanmon guard"
-  dscl . -create "/Users/$GU" IsHidden 1
-  dscl . -create "/Users/$GU" Password '*'
-  echo "専用ユーザー $GU（$gid）を作りました"
+echo "kanmon guard を入れます（専用ユーザー $GU）"
+# 属性を確かめて、違っていれば設定する（前回の導入が途中で止まっても、やり直せば揃う）
+ensure_attr() {
+  local cur
+  cur=$(dscl . -read "$1" "$2" 2>/dev/null | sed -n "s/^$2: //p")
+  [ "$cur" = "$3" ] && return 0
+  dscl . -create "$1" "$2" "$3" || echo "警告: $1 の $2 を設定できません" >&2
+}
+if [ -z "$P" ]; then
+  if ! dscl . -read "/Users/$GU" >/dev/null 2>&1; then
+    # 420〜499 で、ユーザーとグループの両方に空いている番号を使う（システム用の範囲）。一覧は 1 回だけ取る
+    used=$( { dscl . -list /Users UniqueID; dscl . -list /Groups PrimaryGroupID; } | awk '{print $2}' | sort -un)
+    gid=""
+    for id in $(seq 420 499); do
+      if ! printf '%s\n' "$used" | grep -qx "$id"; then gid=$id; break; fi
+    done
+    [ -n "$gid" ] || { echo "_kanmonguard に使える番号がありません" >&2; exit 1; }
+    dscl . -read "/Groups/$GU" >/dev/null 2>&1 || dscl . -create "/Groups/$GU" PrimaryGroupID "$gid"
+    dscl . -create "/Users/$GU" UniqueID "$gid"
+    echo "専用ユーザー $GU（$gid）を作りました"
+  fi
+  uid=$(dscl . -read "/Users/$GU" UniqueID | awk '{print $2}')
+  if ! dscl . -read "/Groups/$GU" PrimaryGroupID >/dev/null 2>&1; then
+    dscl . -create "/Groups/$GU" PrimaryGroupID "$uid"
+  fi
+  gidv=$(dscl . -read "/Groups/$GU" PrimaryGroupID | awk '{print $2}')
+  ensure_attr "/Users/$GU" PrimaryGroupID "$gidv"
+  ensure_attr "/Users/$GU" UserShell /usr/bin/false
+  ensure_attr "/Users/$GU" NFSHomeDirectory /var/empty
+  ensure_attr "/Users/$GU" IsHidden 1
+  ensure_attr "/Users/$GU" RealName kanmon-guard
+  ensure_attr "/Groups/$GU" RealName kanmon-guard
+  # パスワードは '*'（ログインできない）。読み出せないので毎回書く
+  dscl . -create "/Users/$GU" Password '*' || echo "警告: $GU のパスワードを無効にできません" >&2
+  echo "  $GU：uid $uid・gid $gidv・シェル $(dscl . -read "/Users/$GU" UserShell | awk '{print $2}')"
 fi
 install -d -m 0700 "$P/Library/Caches/kanmon-guard"
-[ -f "$P/Library/Logs/kanmon/guard.log" ] || install -m 0644 /dev/null "$P/Library/Logs/kanmon/guard.log"
-if [ -z "$P" ]; then chown "$GU:$GU" "$P/Library/Caches/kanmon-guard" "$P/Library/Logs/kanmon/guard.log"; fi
+GL="$P/Library/Logs/kanmon/guard.log"
+[ -f "$GL" ] || { : > "$GL"; chmod 0644 "$GL"; }
+if [ -z "$P" ]; then chown "$GU:$GU" "$P/Library/Caches/kanmon-guard" "$GL"; fi
 launchd_stop system com.kanmon.guard
 install -o root -g wheel -m 0644 packaging/com.kanmon.guard.plist $P/Library/LaunchDaemons/com.kanmon.guard.plist
 launchd_start system com.kanmon.guard $P/Library/LaunchDaemons/com.kanmon.guard.plist kanmon-guard
