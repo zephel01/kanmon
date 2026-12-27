@@ -72,6 +72,14 @@ pub fn latest_models(text: &str) -> BTreeMap<String, Value> {
     m
 }
 
+/// 記録のパスから実際のファイルのパスを取り出す。Ollama のモデルは「blob のパス（モデル名）」の形で記録している
+pub fn file_of(shown: &str) -> &str {
+    match shown.strip_suffix('）').and_then(|x| x.rfind('（').map(|i| &shown[..i])) {
+        Some(p) if !p.is_empty() => p,
+        _ => shown,
+    }
+}
+
 pub fn run_list(file: &Path) -> Result<i32> {
     let text = std::fs::read_to_string(file).with_context(|| format!("{} を読めません（sudo で）", file.display()))?;
     let m = latest_models(&text);
@@ -93,13 +101,16 @@ pub fn run_list(file: &Path) -> Result<i32> {
             .and_then(Value::as_array)
             .map(|a| a.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
+        // 検査した後に消したファイルも、記録として残す（危険と判定したものを消した跡が分かるように）
+        let gone = !Path::new(file_of(path)).exists();
         println!(
-            "{:<9} {}  {}{}{}",
+            "{:<9} {}  {}{}{}{}",
             verdict,
             s("/@timestamp").get(..16).unwrap_or(""),
             s("/kanmon/model/repo"),
             if s("/kanmon/model/repo").is_empty() { "" } else { "  " },
-            path
+            path,
+            if gone { "  （削除済み）" } else { "" }
         );
         if !checks.is_empty() {
             println!("          {}", checks.join(", "));
@@ -123,6 +134,13 @@ mod tests {
         assert!(!looks_like_repo("a/b/c"));
         assert!(!looks_like_repo("../etc"));
         assert!(!looks_like_repo("a b/c"));
+    }
+
+    #[test]
+    fn file_of_strips_ollama_name() {
+        assert_eq!(file_of("/h/.ollama/models/blobs/sha256-ab（qwen3:0.6b）"), "/h/.ollama/models/blobs/sha256-ab");
+        assert_eq!(file_of("/m/a.gguf"), "/m/a.gguf");
+        assert_eq!(file_of("（x）"), "（x）");
     }
 
     #[test]

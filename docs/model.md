@@ -16,6 +16,7 @@ pipx install git+https://github.com/zephel01/hf-model-audit
 #    または：pip install --user git+https://github.com/zephel01/hf-model-audit
 
 # 2. kanmond は既定で見張っている（[model] enabled = true）。調べた結果
+#    （検査した後に消したファイルは「（削除済み）」と付けて残す）
 sudo kanmonctl model list
 
 # 手で調べる（自分のユーザーで hf-model-audit を呼ぶ）

@@ -14,7 +14,7 @@
   - 結果を `model-state.json` に残し、同じものは調べ直さない（hf-model-audit の版が上がったとき・7 日ごとに調べ直す）
   - イベント `network.kind = model`（`kanmon.model.*`・`file.size`）。直前にモデルの配布元へつないだプロセスを「落としたとみられるプロセス」として付ける
 - 検知ルール `80-model.yaml`：M1（CRITICAL）、M2（WARN）、M3（検査できなかった）、M4（危険なモデルがある間に、モデルの実行環境の配下からシェル・ダウンロードのコマンドが外へ）、M5（同じ間に、AI エージェントの配下からダウンロードのコマンドが外へ）。`kanmon.model_alert_active`
-- `kanmonctl model check <path|owner/name>`（hf-model-audit を自分のユーザーで呼ぶ）・`kanmonctl model list`
+- `kanmonctl model check <path|owner/name>`（hf-model-audit を自分のユーザーで呼ぶ）・`kanmonctl model list`（検査した後に消したファイルは「（削除済み）」と付けて残す）
 - 状態ソケットの `guard_enabled`
 - ハーネスにケース Z（標準ライブラリだけで作るテスト用の GGUF。末尾は PE のシグネチャだけの無害なバイト列で、悪性のコードは使わない。root だけが読めるファイルが読めないことで、検査を root で動かしていないことも確かめる）
 
