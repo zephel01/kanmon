@@ -117,7 +117,9 @@ fn platform_identity(path: &str) -> Identity {
                 Command::new("/usr/bin/codesign")
                     .args(["--verify", "--verbose=2", p])
                     .output()
-                    .map(|o| (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stderr).into_owned()))
+                    // 変わったファイルの行（file added: 等）は、実行環境によって stdout に出る（launchd から動かすと
+                    // stderr には「a sealed resource is missing or invalid」だけが出た。2026-12 実機）。両方を合わせて読む
+                    .map(|o| (o.status.code().unwrap_or(-1), verify_output(&o.stderr, &o.stdout)))
                     .unwrap_or((-1, String::new()))
             };
             let mut outs = vec![(path.to_string(), detail(path))];
@@ -193,6 +195,20 @@ pub fn judge_verify_failure(id: &mut Identity, path: &str, outs: &[(String, (i32
             .take(2000)
             .collect(),
     );
+}
+
+/// codesign --verify の stderr と stdout を合わせる（どちらに理由の行が出ても読めるように）
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn verify_output(stderr: &[u8], stdout: &[u8]) -> String {
+    let mut s = String::from_utf8_lossy(stderr).into_owned();
+    let out = String::from_utf8_lossy(stdout);
+    if !out.trim().is_empty() {
+        if !s.is_empty() && !s.ends_with('\n') {
+            s.push('\n');
+        }
+        s.push_str(&out);
+    }
+    s
 }
 
 /// アプリの動きを変えうる「設定」のデータ（実行はされないが読み込まれて動きが変わる）
@@ -627,6 +643,12 @@ file modified: /Applications/X.app/Contents/Resources/ja.lproj/Localizable.strin
         );
         assert_eq!(id3.status, "invalid");
         assert_eq!(id3.changed_files.len(), 3);
+
+        // 理由の行が stdout に出た場合（launchd から動かした kanmond の実機）も、合わせて読めばデータだけと分かる
+        let (first, rest) = atok.split_once('\n').unwrap();
+        let joined = verify_output(format!("{first}\n").as_bytes(), rest.as_bytes());
+        assert_eq!(classify_change(&joined), ChangeClass::Data);
+        assert_eq!(classify_change(&verify_output(first.as_bytes(), b"")), ChangeClass::Code);
 
         // ad-hoc 署名は、データだけの変更でも adhoc のまま（変わったファイルは記録する）
         let mut id4 = Identity { status: "adhoc".into(), ..Default::default() };
