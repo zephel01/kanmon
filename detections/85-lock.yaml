@@ -1,0 +1,32 @@
+# ロックファイルの照合（v0.5.12）。kanmond が作業フォルダのロックファイルを見張り、固定された版を
+# 既知の悪性パッケージの一覧（v0.5.9）と照合した結果（network.kind = lockfile、kanmon.lock.*）。
+# ロックファイルが変わったときと、一覧が更新されたとき（入れた後で悪性と分かった版）に照合し直す。
+
+detections:
+  - id: L1
+    name: lockfile_malicious
+    points: 100
+    description: ロックファイルに既知の悪性パッケージの版が固定されている（入れたなら、認証情報の入れ替えを検討）
+    kinds: [lockfile]
+    when: { field: kanmon.lock.malicious, op: eq, value: true }
+
+  - id: L2
+    name: lockfile_odd_source
+    points: 30
+    description: ロックファイルに通常のレジストリ以外の取得元（git・別のホストの tarball・別の索引）がある
+    kinds: [lockfile]
+    when: { field: kanmon.lock.odd, op: eq, value: true }
+
+  - id: L3
+    name: lockfile_local_proxy
+    points: 5
+    description: ロックファイルに手元の代理（kanmon guard 等）の URL が残っている（ほかの環境・CI では取れない）
+    kinds: [lockfile]
+    when: { field: kanmon.lock.local_proxy, op: eq, value: true }
+
+  - id: L4
+    name: lockfile_unreadable
+    points: 5
+    description: ロックファイルを読めなかった（壊れている・大きすぎる）
+    kinds: [lockfile]
+    when: { field: kanmon.lock.unreadable, op: eq, value: true }

@@ -185,11 +185,28 @@ pub fn read(_pid: u32) -> Option<ProcInfo> {
 #[derive(Default)]
 pub struct ProcCache {
     map: HashMap<u32, ProcInfo>,
+    /// 終わる前に取っておいたプロセス（kanmon guard の頼み手。終わった後も短い間は引けるように）
+    seeded: HashMap<u32, (ProcInfo, std::time::Instant)>,
 }
 
+/// 取っておいたプロセスを使える長さ
+const SEED_TTL: std::time::Duration = std::time::Duration::from_secs(120);
+
 impl ProcCache {
+    /// 取っておいたプロセスの写しを入れる（同じ pid で開始時刻の違う生きたプロセスがあれば、そちらを優先する）
+    pub fn seed(&mut self, infos: &[ProcInfo]) {
+        let now = std::time::Instant::now();
+        self.seeded.retain(|_, (_, t)| t.elapsed() < SEED_TTL);
+        for i in infos {
+            self.seeded.insert(i.pid, (i.clone(), now));
+        }
+    }
+
     pub fn get(&mut self, pid: u32) -> Option<ProcInfo> {
-        let fresh = read(pid)?;
+        let Some(fresh) = read(pid) else {
+            // 終わったプロセス：取っておいた写しがあれば使う
+            return self.seeded.get(&pid).filter(|(_, t)| t.elapsed() < SEED_TTL).map(|(i, _)| i.clone());
+        };
         match self.map.get(&pid) {
             Some(old) if old.start == fresh.start && old.exe == fresh.exe => Some(old.clone()),
             _ => {
@@ -224,6 +241,19 @@ impl ProcCache {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn seeded_used_only_for_gone_processes() {
+        let mut c = ProcCache::default();
+        let gone = 3_999_999u32;
+        assert!(c.get(gone).is_none());
+        c.seed(&[ProcInfo { pid: gone, ppid: 1, exe: Some("/usr/bin/node".into()), ..Default::default() }]);
+        assert_eq!(c.get(gone).and_then(|i| i.exe).as_deref(), Some("/usr/bin/node"));
+        // 生きているプロセスは写しより実物を使う
+        let me = std::process::id();
+        c.seed(&[ProcInfo { pid: me, exe: Some("/fake".into()), ..Default::default() }]);
+        assert_ne!(c.get(me).and_then(|i| i.exe).as_deref(), Some("/fake"));
+    }
     use super::*;
 
     #[test]

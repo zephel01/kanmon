@@ -73,6 +73,11 @@ report_every_min = 1
 roots = ["/tmp/kanmon-model-harness"]
 interval_s = 1
 settle_s = 0
+[lock]
+# ケース AA：ロックファイルの照合（テストの鍵で署名した悪性の一覧と照合する）
+roots = ["$W/lockwork"]
+interval_s = 1
+settle_s = 0
 [guard]
 # ケース Y：kanmon guard を nobody で動かし、その判定を受ける
 enabled = true
@@ -82,6 +87,16 @@ user = "nobody"
 # 文書用の AS データ（203.0.113.200〜209 を住宅用の AS として載せたテスト用。取得はしない）
 file = "$ROOT/tests/fixtures/asn-doc.kasn.gz"
 EOF
+
+# ケース AA 用：テストの鍵で署名した悪性の一覧（is-number 7.0.0）。kanmond の [mal] に渡す（取得はしない）
+if command -v minisign >/dev/null; then
+  LM="$W/lockmal"; mkdir -p "$LM" "$W/lockwork"
+  printf 'KMAL1\t%s\t1\nnpm\tis-number\tMAL-TEST-0001\tv=7.0.0\n' "$(( $(date +%s) - 100 ))" | gzip -n > "$LM/mal.kmal.gz"
+  minisign -G -W -f -p "$LM/test.pub" -s "$LM/test.key" >/dev/null
+  minisign -S -s "$LM/test.key" -m "$LM/mal.kmal.gz" -x "$LM/mal.kmal.gz.minisig" >/dev/null
+  LPK=$(tail -n 1 "$LM/test.pub")
+  printf '[mal]\nfile = "%s"\npubkey = "%s"\n' "$LM/mal.kmal.gz" "$LPK" >> "$W/etc/kanmon.toml"
+fi
 
 # ---- 偽 ntfy（受け取った JSON を保存するだけ）
 python3 - "$W/ntfy.jsonl" <<'PY' &
@@ -417,6 +432,39 @@ else
   echo "  （hf-model-audit が無いので Z は飛ばす）"
 fi
 
+echo "[AA] ロックファイルの照合：悪性の版（L1）・git の取得元（L2）・guard の URL が残った uv.lock（L3）。node_modules の下は見ない。一覧の更新で、変えていないロックファイルの当たりが増えると知らせ直す"
+if [ -n "${LPK:-}" ]; then
+  LW="$W/lockwork"
+  mkdir -p "$LW/a" "$LW/b" "$LW/c" "$LW/d" "$LW/a/node_modules/x"
+  cat > "$LW/a/package-lock.json" <<'J'
+{"lockfileVersion":3,"packages":{"":{"name":"a"},"node_modules/is-number":{"version":"7.0.0","resolved":"https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz"}}}
+J
+  cp "$LW/a/package-lock.json" "$LW/a/node_modules/x/package-lock.json"
+  printf 'lockfileVersion: %s\npackages:\n  g@1.0.0:\n    resolution: {type: git, repo: https://github.com/o/g, commit: abc}\n' "'9.0'" > "$LW/b/pnpm-lock.yaml"
+  printf 'version = 1\n\n[[package]]\nname = "viaguard"\nversion = "2.0"\nsource = { registry = "http://127.0.0.1:18873/pypi/simple" }\n' > "$LW/c/uv.lock"
+  cat > "$LW/d/package-lock.json" <<'J'
+{"lockfileVersion":3,"packages":{"node_modules/left-pad":{"version":"1.3.0","resolved":"https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"}}}
+J
+  for _ in $(seq 1 30); do
+    [ "$(grep -c '"kind":"lockfile"' "$W/events.jsonl" 2>/dev/null)" -ge 4 ] && break
+    sleep 1
+  done
+  # 一覧を更新（left-pad 1.3.0 を足す）。本体と署名を一時ファイルに作ってから置き換える
+  printf 'KMAL1\t%s\t2\nnpm\tis-number\tMAL-TEST-0001\tv=7.0.0\nnpm\tleft-pad\tMAL-TEST-0009\tv=1.3.0\n' "$(date +%s)" | gzip -n > "$LM/new.gz"
+  minisign -S -s "$LM/test.key" -m "$LM/new.gz" -x "$LM/new.gz.minisig" >/dev/null
+  mv "$LM/new.gz.minisig" "$LM/mal.kmal.gz.minisig"; mv "$LM/new.gz" "$LM/mal.kmal.gz"
+  for _ in $(seq 1 45); do
+    grep -q 'MAL-TEST-0009' "$W/events.jsonl" 2>/dev/null && break
+    sleep 1
+  done
+  sleep 2
+  rc=0; "$KANMONCTL" lock check "$LW" --json --file "$LM/mal.kmal.gz" --pubkey "$LPK" > "$W/aa-check.jsonl" 2>/dev/null || rc=$?
+  echo "$rc" > "$W/aa-check-exit.txt"
+  echo ran > "$W/aa-ran.txt"
+else
+  echo "  （minisign が無いので AA は飛ばす）"
+fi
+
 kill $D; wait $D 2>/dev/null || true
 sleep 0.5
 
@@ -617,6 +665,30 @@ if os.path.exists(wd("y-ran.txt")):
           bool(yp) and open(wd("y-paused-block.txt")).read().strip() == "403")
     ys = open(wd("y-status.txt")).read()
     check("Y: kanmonctl guard status が一覧の件数を出す", "悪性の一覧：1 件" in ys)
+if os.path.exists(wd("aa-ran.txt")):
+    la = [e for e in evs if e["network"]["kind"] == "lockfile"]
+    def lk(suffix, reason=None):
+        return [e for e in la if e["file"]["path"].endswith(suffix) and (reason is None or e["kanmon"]["lock"]["reason"] == reason)]
+    a1 = lk("/a/package-lock.json")
+    check("AA: 悪性の版が固定された package-lock は L1（critical、OSV の id）",
+          bool(a1) and "L1" in sig(a1[0]) and a1[0]["kanmon"]["level"] == "critical"
+          and a1[0]["kanmon"]["lock"]["hits"][0]["id"] == "MAL-TEST-0001")
+    check("AA: node_modules の下のロックファイルは見ない", not lk("/node_modules/x/package-lock.json"))
+    b1 = lk("/b/pnpm-lock.yaml")
+    check("AA: git の取得元の pnpm-lock は L2（notice）", bool(b1) and "L2" in sig(b1[0]) and "L1" not in sig(b1[0]))
+    c1 = lk("/c/uv.lock")
+    check("AA: guard の URL が残った uv.lock は L3", bool(c1) and "L3" in sig(c1[0]) and "L2" not in sig(c1[0]))
+    d1 = lk("/d/package-lock.json", "changed")
+    d2 = lk("/d/package-lock.json", "mal_updated")
+    check("AA: 一覧の更新で、変えていないロックファイルの版が新たに当たると L1（reason = mal_updated）",
+          bool(d1) and "L1" not in sig(d1[0]) and bool(d2) and "L1" in sig(d2[0])
+          and d2[0]["kanmon"]["lock"]["hits"][0]["id"] == "MAL-TEST-0009")
+    check("AA: 当たりが変わらないロックファイルは、一覧の更新で知らせ直さない", len(a1) == 1)
+    rows = [json.loads(l) for l in open(wd("aa-check.jsonl")) if l.strip()]
+    check("AA: kanmonctl lock check がフォルダをたどり、悪性ありで終了コード 3",
+          open(wd("aa-check-exit.txt")).read().strip() == "3" and len(rows) == 4
+          and any(r.get("hits") for r in rows if r["path"].endswith("/a/package-lock.json")))
+
 if os.path.exists(wd("z-ran.txt")):
     zm = {os.path.basename(e["file"]["path"]): e for e in find(lambda e: e["network"]["kind"] == "model")}
     zp, zu, zc = zm.get("payload.gguf"), zm.get("unknown.gguf"), zm.get("clean.gguf")

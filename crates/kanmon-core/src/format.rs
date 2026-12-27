@@ -41,6 +41,7 @@ fn kind_label(kind: &str) -> &str {
         "package" => "パッケージの取得（kanmon guard）",
         "guard" => "kanmon guard の一時的な素通し",
         "model" => "ローカル LLM のモデルの検査",
+        "lockfile" => "ロックファイルの照合",
         _ => kind,
     }
 }
@@ -323,7 +324,88 @@ fn model_text(v: &Value, level: &str, score: i64) -> (String, String) {
     (title, lines.join("\n"))
 }
 
+fn lock_text(v: &Value, level: &str, score: i64) -> (String, String) {
+    let path = s(v, "file.path").unwrap_or("?");
+    // フォルダ名/ファイル名（どのプロジェクトか分かるように）
+    let short = {
+        let mut it = path.rsplit('/');
+        let f = it.next().unwrap_or(path);
+        it.next().map(|d| format!("{d}/{f}")).unwrap_or_else(|| f.to_string())
+    };
+    let b = |k: &str| get_path(v, k).and_then(|x| x.as_bool()).unwrap_or(false);
+    let what = if b("kanmon.lock.malicious") {
+        format!("{short} に既知の悪性パッケージ")
+    } else if b("kanmon.lock.odd") {
+        format!("{short} に通常のレジストリ以外の取得元")
+    } else if b("kanmon.lock.unreadable") {
+        format!("{short} を読めなかった")
+    } else if b("kanmon.lock.local_proxy") {
+        format!("{short} に手元の代理の URL")
+    } else {
+        format!("{short} を照合（問題なし）")
+    };
+    let title = format!("kanmon {} {}点: {what}", level.to_uppercase(), score);
+    let mut lines = vec![format!("【理由】合計 {score} 点（{level}）")];
+    if let Some(sigs) = get_path(v, "kanmon.signals").and_then(|x| x.as_array()) {
+        for h in sigs {
+            let desc = h["description"].as_str().filter(|d| !d.is_empty()).or(h["name"].as_str()).unwrap_or("?");
+            lines.push(format!("・{desc}（{:+}）", h["points"].as_i64().unwrap_or(0)));
+        }
+    }
+    lines.push(String::new());
+    lines.push(format!("【内容】{what}"));
+    lines.push(format!("  ファイル: {path}"));
+    if let Some(hs) = get_path(v, "kanmon.lock.hits").and_then(|x| x.as_array()) {
+        for h in hs.iter().take(10) {
+            lines.push(format!(
+                "  悪性: {} {} {}（{}{}）",
+                h["ecosystem"].as_str().unwrap_or(""),
+                h["name"].as_str().unwrap_or(""),
+                h["version"].as_str().unwrap_or(""),
+                h["id"].as_str().unwrap_or(""),
+                if h["all_versions"].as_bool() == Some(true) { "、全版" } else { "" }
+            ));
+        }
+        if hs.len() > 10 {
+            lines.push(format!("  ほか {} 件", hs.len() - 10));
+        }
+    }
+    if let Some(os) = get_path(v, "kanmon.lock.odd_sources").and_then(|x| x.as_array()) {
+        for o in os.iter().take(5) {
+            lines.push(format!(
+                "  取得元: {} {}（{} {}）",
+                o["name"].as_str().unwrap_or(""),
+                o["version"].as_str().unwrap_or(""),
+                o["kind"].as_str().unwrap_or(""),
+                o["host"].as_str().unwrap_or("")
+            ));
+        }
+        let total = get_path(v, "kanmon.lock.odd_total").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+        if total > 5 {
+            lines.push(format!("  ほか {} 件", total - 5));
+        }
+    }
+    if let Some(e) = s(v, "kanmon.lock.error").filter(|e| !e.is_empty()) {
+        lines.push(format!("  理由: {e}"));
+    }
+    if s(v, "kanmon.lock.reason") == Some("mal_updated") {
+        lines.push("  ※ ロックファイルは変わっていません。悪性の一覧の更新で、固定済みの版が新たに当たりました".into());
+    }
+    if b("kanmon.lock.malicious") {
+        lines.push("  ※ この版を入れたプロジェクトでは、node_modules・仮想環境を消す前にログを残し、認証情報の入れ替えを検討してください（docs/lockfile.md）".into());
+    }
+    if let Some(ts) = s(v, "@timestamp") {
+        lines.push(format!("【時刻】{ts}  id {}", s(v, "event.id").unwrap_or("?")));
+    }
+    (title, lines.join("\n"))
+}
+
 pub fn alert_text(v: &Value) -> (String, String) {
+    if s(v, "network.kind") == Some("lockfile") {
+        let level = s(v, "kanmon.level").unwrap_or("info");
+        let score = get_path(v, "kanmon.score").and_then(|x| x.as_i64()).unwrap_or(0);
+        return lock_text(v, level, score);
+    }
     if s(v, "network.kind") == Some("model") {
         let level = s(v, "kanmon.level").unwrap_or("info");
         let score = get_path(v, "kanmon.score").and_then(|x| x.as_i64()).unwrap_or(0);

@@ -54,7 +54,7 @@ detections:
 ## 参照できるフィールド
 | フィールド | 内容 |
 |---|---|
-| `network.kind` / `direction` / `transport` / `scope` | 種別（connect / accept / listen / raw_socket / beacon_report / dns_integrity / bytes_report / persistence / inspect / package / guard / model）、方向、tcp / udp / raw / packet / dns、loopback / lan / internet / all |
+| `network.kind` / `direction` / `transport` / `scope` | 種別（connect / accept / listen / raw_socket / beacon_report / dns_integrity / bytes_report / persistence / inspect / package / guard / model / lockfile）、方向、tcp / udp / raw / packet / dns、loopback / lan / internet / all |
 | `process.executable` / `name` / `args` / `user` / `uid` | 実行ファイル、引数、ユーザー |
 | `process.code_signature.status` | apple / app_store / developer_id / signed_other / invalid / resources_modified（検証に失敗したが、変わったのはアプリの中のコード以外のファイルだけ。v0.5.5）/ adhoc / unsigned / package / unmanaged / unknown |
 | `process.code_signature.team_id` / `signing_id` / `package` | 署名者、パッケージ名 |
@@ -93,6 +93,7 @@ detections:
 | `kanmon.guard.decision` / `reason` / `id` / `detail` / `what` / `paused_until` | kanmon guard の判定（`package`・`guard`、v0.5.10）：block（止めた）/ filter（パッケージ情報から悪性の版だけを外した）/ allow（通した）/ pause（素通しが始まった）。理由は malicious / cooldown / no_time / malformed / unverifiable / hash_mismatch / all_removed / paused / ok。`id` は悪性一覧の OSV の id、`what` は tarball / file / meta、`paused_until` は素通しの期限（UNIX 秒）。[docs/guard.md](guard.md) |
 | `kanmon.guard_active` | kanmond の `[guard] enabled = true`（npm・pip が guard を通る前提）。G1・G2 の前提（v0.5.10） |
 | `kanmon.model.verdict` / `checks` / `findings` / `source` / `repo` / `auditor_version` / `error` / `downloaded_by` | ローカル LLM のモデルの検査（`model`、v0.5.11）：判定（CRITICAL / WARN / OK / error / unscanned）、WARN 以上の hf-model-audit の check の ID、重い順の所見（上位 5 件の severity・check・title）、置き場（hf_cache / ollama / ollama_template / lmstudio / llamacpp / custom）、リポジトリ名・モデル名、hf-model-audit の版、検査できなかった理由、落としたとみられるプロセス（name・pid・parent_chain・domain）。[docs/model.md](model.md) |
+| `kanmon.lock.format` / `packages` / `unpinned` / `malicious` / `hits` / `odd` / `odd_sources` / `odd_total` / `local_proxy` / `unreadable` / `error` / `reason` / `mal_generated` | ロックファイルの照合（`lockfile`、v0.5.12）：形式（npm / pnpm / yarn / uv / poetry / requirements）、読んだパッケージ数、版を固定していない行の数、悪性の一覧に当たったか（L1）と当たった版（生態系・名前・版・OSV の id・全版か）、通常のレジストリ以外の取得元があるか（L2）とその一覧（名前・版・kind（git / url / registry）・host、上限 20 件）と件数、手元の代理の URL が残っているか（L3）、読めなかったか（L4）と理由、照合し直した理由（changed / mal_updated）、照合に使った一覧の作成時刻。`file.path`・`file.size` にロックファイル。[docs/lockfile.md](lockfile.md) |
 | `kanmon.model_alert_active` | 危険（CRITICAL・WARN）と判定したモデルがある間（判定から `[model] alert_days` 日）。M4・M5 の前提（v0.5.11） |
 | `file.size` | モデルの大きさ（`model`、バイト） |
 | `kanmon.inspect.features` / `count` / `base_version` | 差分から拾った特徴の一覧（[docs/inspect.md](inspect.md)）、所見の件数、比較した版（`inspect` のみ） |
@@ -220,6 +221,16 @@ detections:
 | M3 | 新しいモデルを検査できなかった（hf-model-audit が無い・失敗・読めない） | +10 |
 | M4 | 危険なモデルがある間に、モデルの実行環境（Ollama・llama-server・LM Studio 等）の配下からシェル・ダウンロードのコマンドが外へつないだ | +40 |
 | M5 | 危険なモデルがある間に、AI エージェントの配下からダウンロードのコマンドが外へつないだ | +30 |
+
+### ロックファイルの照合（`85-lock.yaml`、v0.5.12）
+`network.kind` が `lockfile` のイベントは、kanmond が作業フォルダのロックファイルを読み、固定された版を既知の悪性パッケージの一覧と照合した結果。ロックファイルが変わったとき（`reason = changed`）と、一覧が更新されて当たりが変わったとき（`reason = mal_updated`）に出る。仕組みは [docs/lockfile.md](lockfile.md)。
+
+| ID | 内容 | 点 |
+|---|---|---|
+| L1 | ロックファイルに既知の悪性パッケージの版が固定されている | +100 |
+| L2 | 通常のレジストリ以外の取得元（git・別のホストの tarball・別の索引） | +30 |
+| L3 | 手元の代理（kanmon guard 等）の URL が残っている | +5 |
+| L4 | ロックファイルを読めなかった（壊れている・大きすぎる） | +5 |
 
 ### パッケージの更新の検査（`70-inspect.yaml`）
 イベントの `network.kind` は `inspect`。`kanmonctl inspect` が作り、特徴（I1〜I26）と組み合わせ（IC1〜IC6）で点数を付ける。一覧と点数は [docs/inspect.md](inspect.md)。

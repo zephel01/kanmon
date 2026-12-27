@@ -6,6 +6,19 @@
 
 ## [Unreleased]
 
+## [0.5.12] - 2026-12-27
+### 追加
+- ロックファイルの照合（[docs/lockfile.md](docs/lockfile.md)）
+  - package-lock・npm-shrinkwrap・pnpm-lock・yarn.lock（v1・Berry）・uv.lock・poetry.lock・requirements*.txt から固定された版と取得元を読み、既知の悪性パッケージの一覧（v0.5.9）と照合する。読むだけで、npm・uv 等は呼ばず、ネットワークにも出ない
+  - kanmond が `[lock] roots`（空なら `[persistence] roots`）の下を見張り、ロックファイルが変わったときと、悪性の一覧が更新されたときに照合し直す。一覧の更新では、当たりが変わったものだけを知らせる（入れた後で悪性と分かった版に気づける）
+  - イベント `network.kind = lockfile`（`kanmon.lock.*`）。状態は `lock-state.json`
+- 検知ルール `85-lock.yaml`：L1（悪性の版が固定されている、critical）、L2（git・別のホストの取得元）、L3（kanmon guard 等の手元の代理の URL が残っている）、L4（読めなかった）
+- `kanmonctl lock check <file|dir>…`（sudo 不要、終了コード 0・3・2・1）・`kanmonctl lock list`
+- ハーネスにケース AA（テストの鍵で署名した一覧で、L1・L2・L3、node_modules を見ないこと、一覧の更新で照合し直すこと、lock check の終了コード）
+
+### 修正
+- kanmon guard の判定で、すぐ終わる npm 等を頼んだプロセスとして引けないことがあった。kanmond の走査に時間がかかる機械（CPU の少ない環境等）では、プロセスを探す前に接続が消えていた。guard は新しい接続の最初の要求で kanmond に知らせ、kanmond が送信元ポートから頼んだプロセスと親を探して取っておくのを待ってから応答する（最大 300 ms。kanmond が無い・返事が無いときは待たない）。プロセスが終わっていても、取っておいた情報から名前と親の並びを付ける。走査の最中に届いた知らせを、プロセスを探さずに捨てていたのも直した。引けなかったときは理由を kanmond.log に残す（起動から 20 回まで）
+
 ## [0.5.11] - 2026-12-27
 ### 追加
 - ローカル LLM のモデルの検査（[docs/model.md](docs/model.md)）

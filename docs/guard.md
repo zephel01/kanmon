@@ -76,7 +76,7 @@ flowchart LR
 
 guard は判定ごとに 1 行の JSON を kanmond の guard 用ソケット（macOS `/var/run/kanmond.guard.sock`、Linux `/run/kanmon/guard.sock`）へ送ります。kanmond は guard のユーザーと root からの接続だけを受け、1 行の長さ（4 KiB）と 1 秒あたりの件数（200）に上限を置きます。
 
-kanmond は、判定に付いた送信元ポートから guard へつないだプロセスを引き、`process.*`（親子の `process.parent_chain`・`process.ancestors` を含む）を付けてイベントにします。npm は 1 秒足らずで終わるので、guard は新しい接続から最初の要求が来た時点で（判定の前に）その送信元ポートを知らせ、kanmond はすぐにプロセスを探して情報を取っておきます（macOS は `netstat -anv` の `process:pid` の列から。lsof の一覧より速いため。Linux は /proc の接続の一覧から）。引けなかったときは、プロセスの欄を空のまま記録します。kanmond の起動直後（脅威インテルの読み込み等の 20 秒ほど）は知らせをすぐに扱えないため、その間の要求は引けないことがあります。
+kanmond は、判定に付いた送信元ポートから guard へつないだプロセスを引き、`process.*`（親子の `process.parent_chain`・`process.ancestors` を含む）を付けてイベントにします。npm は 1 秒足らずで終わるので、guard は新しい接続から最初の要求が来た時点で（判定の前に）その送信元ポートを kanmond に知らせ、kanmond が頼んだプロセスと親を探して情報を取っておくのを待ってから応答します（v0.5.12。待つのは新しい接続ごとに最大 300 ms で、実際は macOS で 50〜100 ms、Linux で数 ms。kanmond が動いていない・返事が無いときは待たずに進みます）。頼んだプロセスは応答を待っている間は終わらないので、すぐ終わる npm でも引けます。プロセスが判定の前に終わっていても、取っておいた情報から名前と親の並びを付けます。探し方は、macOS は `netstat -anv` の `process:pid` の列、Linux は /proc の接続の一覧です。引けなかったときは、プロセスの欄を空のまま記録し、理由を kanmond.log に残します（起動から 20 回まで）。kanmond の起動直後（脅威インテルの読み込み等の 20 秒ほど）は知らせをすぐに扱えないため、その間の要求は引けないことがあります。
 
 | 判定（`kanmon.guard.decision`） | いつ | ルール |
 |---|---|---|

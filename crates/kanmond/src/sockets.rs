@@ -355,6 +355,60 @@ pub fn loopback_client_pid(local_port: u16, remote_port: u16) -> Option<u32> {
     parse_netstat_pid(&String::from_utf8_lossy(&out.stdout), local_port, remote_port)
 }
 
+/// guard へつないだ接続（送信元 client、宛先 guard のポート、ループバック）の inode を選ぶ。純関数
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn pick_client_inode(socks: &[Sock], client: u16, guard: u16) -> Option<u64> {
+    let lo = |ip: std::net::IpAddr| match ip {
+        std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
+        v4 => v4.is_loopback(),
+    };
+    socks
+        .iter()
+        .find(|s| {
+            s.proto == Proto::Tcp
+                && s.inode != 0
+                && s.local.port() == client
+                && lo(s.local.ip())
+                && s.remote.is_some_and(|r| r.port() == guard && lo(r.ip()))
+        })
+        .map(|s| s.inode)
+}
+
+/// Linux：その inode のソケットを持つプロセス（/proc/*/fd をなめる。最初に見つけたもの）
+#[cfg(target_os = "linux")]
+fn inode_owner(ino: u64) -> Option<u32> {
+    let want = format!("socket:[{ino}]");
+    for e in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
+        let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else { continue };
+        for fd in fds.flatten() {
+            if std::fs::read_link(fd.path()).is_ok_and(|t| t.as_os_str() == want.as_str()) {
+                return Some(pid);
+            }
+        }
+    }
+    None
+}
+
+/// guard へつないだ接続の送信元ポートから、その場で頼んだプロセスを探す（guard の知らせを受けたスレッドで呼ぶ。
+/// kanmond の本体の走査を待たないので、npm のようにすぐ終わるプロセスも捕まえられる）
+pub fn guard_client_pid(client: u16, guard: u16) -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut socks = vec![];
+        for f in ["/proc/net/tcp", "/proc/net/tcp6"] {
+            if let Ok(t) = std::fs::read_to_string(f) {
+                socks.extend(parse_proc_net(&t, Proto::Tcp));
+            }
+        }
+        pick_client_inode(&socks, client, guard).and_then(inode_owner)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        loopback_client_pid(client, guard)
+    }
+}
+
 pub enum Collector {
     #[cfg(target_os = "linux")]
     Linux(LinuxCollector),
@@ -439,6 +493,28 @@ tcp4       0      0  127.0.0.1.18873        *.*                    LISTEN       
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn picks_guard_client_inode() {
+        let mk = |l: &str, r: &str, ino: u64| Sock {
+            proto: Proto::Tcp,
+            local: l.parse().unwrap(),
+            remote: Some(r.parse().unwrap()),
+            state: State::Established,
+            pid: None,
+            uid: None,
+            inode: ino,
+        };
+        let socks = vec![
+            mk("127.0.0.1:18873", "127.0.0.1:50001", 11), // guard 側
+            mk("10.0.0.5:50001", "127.0.0.1:18873", 12),  // ループバックでない
+            mk("127.0.0.1:50001", "127.0.0.1:18873", 13), // 頼み手
+            mk("[::ffff:127.0.0.1]:50002", "[::ffff:127.0.0.1]:18873", 14),
+        ];
+        assert_eq!(pick_client_inode(&socks, 50001, 18873), Some(13));
+        assert_eq!(pick_client_inode(&socks, 50002, 18873), Some(14));
+        assert_eq!(pick_client_inode(&socks, 50003, 18873), None);
+    }
     use super::*;
 
     const TCP: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode

@@ -44,6 +44,7 @@ It then alerts you on suspicious traffic and **explains why** it flagged it. Det
 - 🚧 **Stop it before install (kanmon guard)**: point npm and pip at a local registry proxy (127.0.0.1 only) and it stops known-malicious packages and freshly published versions (3 days by default) before they are installed. It also stops anything it cannot verify. It does not open TLS and installs no custom certificate or system extension. Decisions are made locally and record who asked (for example npm run by Claude Code or Codex). Connecting to the registry directly, bypassing the guard, is reported
 - 🧠 **Local LLM model checks**: when new models appear in the Hugging Face cache, Ollama or LM Studio, kanmon has [hf-model-audit](https://github.com/zephel01/hf-model-audit) scan them as the file's owner and reports hidden executables at the end of the file or instructions planted in the chat template. While a dangerous model is present, network activity under model runtimes and AI agents scores higher
 - 🔬 **Package update inspection**: `kanmonctl inspect pypi:name==version` diffs a release against the previous one and looks for what stealers tend to add (`.pth` startup hooks, install scripts, environment harvesting, credential paths, hidden URLs, blockchain RPC endpoints, …). Nothing is executed or unpacked to disk
+- 🔒 **Lockfile checks**: watches package-lock, pnpm-lock, yarn.lock, uv.lock, poetry.lock and requirements.txt in your work folders and checks the pinned versions against the known-malicious package list. The list is refreshed daily, so you are also told when a version that looked fine at install time is later found to be malicious. Git sources, other hosts and leftover guard URLs are flagged too. Read-only, and nothing leaves the machine
 - 📦 **Upload volume**: judges how much was sent together with the files the process has open (`.env`, `.git` objects, GGUF, …) and the destination, so a model upload is told apart from exfiltration
 - 📡 **Beacon detection**: statistical periodicity scoring catches C2 check-ins, including ones relayed through legitimate cloud services
 - 🛡️ **Threat intel**: matches against Feodo Tracker, Spamhaus DROP and your own blocklists
@@ -124,11 +125,15 @@ flowchart LR
   subgraph tool["Local checks (kanmonctl, no sudo)"]
     IN["inspect<br/>package update diff"]
     MC["mal check<br/>known malicious packages"]
+    LC["lock check<br/>lockfiles"]
     WB["web<br/>history, process tree<br/>127.0.0.1 only"]
   end
   MP --> MS[("List<br/>stored locally")]
   MS --> IN
   MS --> MC
+  MS --> LC
+  LF[("Lockfiles in<br/>work folders")] -. "read only" .-> F
+  MS --> F
   PM["npm, pip"] --> GD["kanmon guard<br/>registry proxy<br/>127.0.0.1 only, own user"]
   MS --> GD
   GD -- "decision and source port" --> F
@@ -195,6 +200,13 @@ kanmonctl model check bartowski/Qwen3-8B-GGUF # check a Hugging Face repository 
 ```
 kanmond only looks at names, sizes and timestamps in the model folders and never reads the models itself. Once a new model has finished writing, it runs hf-model-audit as the file's owner and reports CRITICAL as M1 and WARN as M2. Details (Japanese): [docs/model.md](docs/model.md).
 
+## Check lockfiles
+```bash
+kanmonctl lock check ~/works          # check lockfiles under a folder against the malicious list (no sudo)
+sudo kanmonctl lock list              # lockfiles kanmond has checked and the results
+```
+kanmond walks `[lock] roots` (or `[persistence] roots` when empty) up to depth 6 and re-checks a lockfile when it changes and whenever the malicious list is updated. A pinned malicious version is reported as L1 (critical); git sources and other hosts as L2. It never descends into `node_modules`, `.git` or virtual environments. Details (Japanese): [docs/lockfile.md](docs/lockfile.md).
+
 ## View history in the browser
 ```bash
 kanmonctl web            # opens your browser; Ctrl-C to stop (no sudo needed)
@@ -228,7 +240,7 @@ Equal values get equal tokens (`IP-1`, `host-1`, `USER-1`, …). Loopback and do
 - [x] Local check against known malicious packages (OpenSSF)
 - [x] kanmon guard: a local registry proxy (npm, pip) that stops malicious or freshly published versions before install
 - [x] Local LLM model checks (scan new GGUF files and templates with hf-model-audit and link them to network activity)
-- [ ] Lockfile checks (package-lock, pnpm-lock, uv.lock)
+- [x] Lockfile checks (package-lock, pnpm-lock, yarn.lock, uv.lock, poetry.lock, requirements; re-checked when the list updates)
 - [ ] Newly-registered-domain feeds, syslog / SIEM integration
 
 ## Known limitations

@@ -24,6 +24,7 @@ mod dnswatch;
 mod feeds;
 mod guardlink;
 mod identity;
+mod lockwatch;
 mod logfile;
 mod maldata;
 mod modelwatch;

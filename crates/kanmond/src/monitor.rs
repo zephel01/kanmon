@@ -102,10 +102,14 @@ pub struct Monitor {
     guard_pending: Vec<(kanmon_core::guard::GuardMsg, Instant)>,
     /// guard へつないだ接続の送信元ポート → プロセス（走査で見えたもの。短い接続でも引けるよう 30 秒覚える）
     guard_ports: HashMap<u16, (ev::Process, Instant)>,
+    /// guard の知らせを受けたスレッドが、その場で探して取っておいた頼み手（v0.5.12）
+    guard_caps: crate::guardlink::Captures,
     /// guard の専用ユーザーの uid（kanmon guard 自身の接続を見分けるため）
     guard_uid: Option<u32>,
     /// モデルの検査の結果（v0.5.11）
     model_rx: Option<Receiver<crate::modelwatch::ModelMsg>>,
+    /// ロックファイルの照合の結果（v0.5.12）
+    lock_rx: Option<Receiver<crate::lockwatch::LockResult>>,
     /// 危険と判定したモデルがある間の終わり（UNIX 秒）。M4・M5 の前提
     model_alert_until: i64,
     /// モデルの配布元へつないだ最近のプロセス（落としたプロセスの推定。30 分）
@@ -227,6 +231,7 @@ impl Monitor {
                 Err(e) => logln!("状態ソケットを開けません（監視は継続）: {e:#}"),
             }
         }
+        let guard_caps = crate::guardlink::Captures::default();
         let guard_rx = if cfg.guard.socket.is_empty() {
             None
         } else {
@@ -236,7 +241,7 @@ impl Monitor {
                 None => logln!("guard のユーザー {} がいません（root からの判定だけを受けます）", cfg.guard.user),
             }
             let (tx, rx) = std::sync::mpsc::sync_channel(10_000);
-            match crate::guardlink::serve(Path::new(&cfg.guard.socket), list, tx) {
+            match crate::guardlink::serve(Path::new(&cfg.guard.socket), list, tx, guard_caps.clone(), cfg.guard.port) {
                 Ok(p) => {
                     logln!(
                         "guard のソケット {}（見張り {}）",
@@ -254,6 +259,13 @@ impl Monitor {
         let model_rx = if cfg.model.enabled {
             let (tx, rx) = std::sync::mpsc::channel();
             crate::modelwatch::spawn(cfg.model.clone(), cfg.data_dir.clone(), tx);
+            Some(rx)
+        } else {
+            None
+        };
+        let lock_rx = if cfg.lock.enabled {
+            let (tx, rx) = std::sync::mpsc::channel();
+            crate::lockwatch::spawn(cfg.clone(), tx);
             Some(rx)
         } else {
             None
@@ -344,8 +356,10 @@ impl Monitor {
             guard_rx,
             guard_pending: vec![],
             guard_ports: HashMap::new(),
+            guard_caps,
             guard_uid: crate::guardlink::uid_of(&cfg.guard.user),
             model_rx,
+            lock_rx,
             model_alert_until: 0,
             model_dl: std::collections::VecDeque::new(),
             print: false,
@@ -410,7 +424,7 @@ impl Monitor {
             GuardMsg::Pause { .. } => None,
         };
         if let Some(port) = port {
-            if !self.guard_ports.contains_key(&port) && !self.guard_quick(port) {
+            if !self.guard_ports.contains_key(&port) && !self.guard_from_capture(port) && !self.guard_quick(port) {
                 if let Ok(socks) = self.collector.snapshot() {
                     self.remember_guard_clients(&socks);
                 }
@@ -419,6 +433,21 @@ impl Monitor {
         // 接続の知らせはプロセスを探すためだけのもの（イベントにはしない）
         if !matches!(m, GuardMsg::Client { .. }) {
             self.guard_pending.push((m, Instant::now()));
+        }
+    }
+
+    /// guard の知らせを受けたスレッドが取っておいた頼み手を使う（終わったプロセスも写しから引ける）。覚えたら true
+    fn guard_from_capture(&mut self, port: u16) -> bool {
+        let cap = self.guard_caps.lock().ok().and_then(|mut m| m.remove(&port));
+        let Some(cap) = cap else { return false };
+        self.procs.seed(&cap.chain);
+        let uid = cap.chain.first().and_then(|i| i.uid);
+        match self.process_info(cap.pid, uid, Utc::now().timestamp()) {
+            Ok(Some((p, _))) => {
+                self.guard_ports.insert(port, (p, Instant::now()));
+                true
+            }
+            _ => false,
         }
     }
 
@@ -493,6 +522,64 @@ impl Monitor {
         Ok(n)
     }
 
+    fn emit_lock(&mut self, r: crate::lockwatch::LockResult) -> Result<()> {
+        let now = Utc::now().timestamp();
+        let learning = self.learning();
+        let f = &r.findings;
+        let flagged = !f.hits.is_empty() || f.odd_total > 0 || !r.error.is_empty();
+        let mut e = Event {
+            timestamp: Local::now().to_rfc3339_opts(SecondsFormat::Millis, false),
+            event: ev::EventMeta {
+                id: self.next_id(),
+                kind: if flagged { "alert" } else { "event" }.into(),
+                action: "lock_scan".into(),
+                outcome: None,
+            },
+            host: ev::Host { name: self.host.clone(), os: self.os.into() },
+            network: ev::Network {
+                kind: "lockfile".into(),
+                direction: "none".into(),
+                transport: "file".into(),
+                scope: None,
+            },
+            file: Some(ev::File { path: r.path.clone() }),
+            ..Default::default()
+        };
+        e.kanmon.mode = if learning { "learning".into() } else { self.cfg.mode.clone() };
+        e.kanmon.learning = learning;
+        e.kanmon.lock = Some(ev::LockFacts {
+            format: r.format.map(|x| x.as_str().to_string()).unwrap_or_default(),
+            packages: f.packages,
+            unpinned: f.unpinned,
+            malicious: !f.hits.is_empty(),
+            hits: f.hits.iter().take(50).cloned().collect(),
+            odd: f.odd_total > 0,
+            odd_sources: f.odd.clone(),
+            odd_total: f.odd_total,
+            local_proxy: f.local_proxy,
+            unreadable: !r.error.is_empty(),
+            error: r.error.clone(),
+            reason: r.reason.into(),
+            mal_generated: r.mal_generated,
+        });
+        let mut v = serde_json::to_value(&e)?;
+        if r.size > 0 {
+            v["file"]["size"] = serde_json::json!(r.size);
+        }
+        let out = scoring::apply(&mut v, &self.dets, &self.rules, &self.cfg.thresholds);
+        self.store.insert_event(&v, now)?;
+        self.jsonl_write(&v)?;
+        if self.print {
+            println!("{}", serde_json::to_string(&v)?);
+        }
+        let (title, body) = kanmon_core::format::alert_text(&v);
+        self.record_alert(&v, out.level, out.score, "lockfile", &title, &body);
+        let min = self.min_notify_level();
+        let dedup = format!("lock|{}|{}|{}", r.path, kanmon_core::lockfile::hits_key(&f.hits), f.odd_total);
+        self.notifier.send(Message { level: out.level, title, body, dedup_key: dedup }, min);
+        Ok(())
+    }
+
     fn housekeeping(&mut self) {
         // モデルの検査の結果（v0.5.11）
         let mut model_msgs = vec![];
@@ -514,6 +601,21 @@ impl Monitor {
                         crate::logln!("モデルの検査のイベントを保存できません: {e:#}");
                     }
                 }
+            }
+        }
+        // ロックファイルの照合の結果（v0.5.12）
+        let mut lock_msgs = vec![];
+        if let Some(rx) = &self.lock_rx {
+            while let Ok(m) = rx.try_recv() {
+                lock_msgs.push(m);
+                if lock_msgs.len() >= 500 {
+                    break;
+                }
+            }
+        }
+        for m in lock_msgs {
+            if let Err(e) = self.emit_lock(m) {
+                crate::logln!("ロックファイルの照合のイベントを保存できません: {e:#}");
             }
         }
         // 検知ルール・許可ルールのホットリロード（5 秒ごと）
@@ -1010,8 +1112,13 @@ impl Monitor {
         if let Some(p) = self.procs.get(pid) {
             let exe = p.exe.clone();
             let name = exe.as_deref().map(basename).or_else(|| p.args.first().map(|a| basename(a)));
-            let read_path =
-                if cfg!(target_os = "linux") { format!("/proc/{pid}/exe") } else { exe.clone().unwrap_or_default() };
+            let proc_exe = format!("/proc/{pid}/exe");
+            // 終わったプロセス（guard の頼み手の写し）は /proc が無いので、実行ファイルのパスで調べる
+            let read_path = if cfg!(target_os = "linux") && Path::new(&proc_exe).exists() {
+                proc_exe
+            } else {
+                exe.clone().unwrap_or_default()
+            };
             let id = if exe.is_some() {
                 self.ids.identify(&read_path, exe.as_deref().unwrap_or(""), p.exe_deleted || p.memfd)
             } else {
@@ -1651,25 +1758,32 @@ impl Monitor {
         if self.guard_rx.is_none() {
             return;
         }
-        let now = Instant::now();
         self.remember_guard_clients(socks);
         self.guard_ports.retain(|_, (_, t)| t.elapsed() < Duration::from_secs(30));
-        let mut msgs = std::mem::take(&mut self.guard_pending);
+        // 走査の最中に届いた知らせも、待ちの間と同じく頼み手を探してから判定を待たせる
+        let mut incoming = Vec::new();
         if let Some(rx) = &self.guard_rx {
             while let Ok(m) = rx.try_recv() {
-                if !matches!(m, kanmon_core::guard::GuardMsg::Client { .. }) {
-                    msgs.push((m, now));
-                }
-                if msgs.len() >= 1000 {
+                incoming.push(m);
+                if incoming.len() >= 1000 {
                     break;
                 }
             }
         }
+        for m in incoming {
+            self.guard_fast(m);
+        }
+        let msgs = std::mem::take(&mut self.guard_pending);
         for (m, since) in msgs {
             let port = match &m {
                 kanmon_core::guard::GuardMsg::Decision { client_port, .. } => *client_port,
                 _ => None,
             };
+            if let Some(p) = port {
+                if !self.guard_ports.contains_key(&p) {
+                    self.guard_from_capture(p);
+                }
+            }
             let pid = port.and_then(|p| self.guard_ports.get(&p).map(|x| x.0.clone()));
             if port.is_some() && pid.is_none() && since.elapsed() < Duration::from_secs(3) {
                 self.guard_pending.push((m, since));

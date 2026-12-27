@@ -367,6 +367,15 @@ pub enum GuardMsg {
 const REASONS: &[&str] =
     &["malicious", "cooldown", "no_time", "malformed", "unverifiable", "hash_mismatch", "all_removed", "paused", "ok"];
 
+/// 新しい接続の知らせで、guard が「探し終えた」の返事を待っているか（`"ack": true`）。v0.5.12
+pub fn wants_ack(line: &str) -> bool {
+    line.len() <= MSG_MAX
+        && serde_json::from_str::<Value>(line).is_ok_and(|v| {
+            v.get("type").and_then(Value::as_str) == Some("client")
+                && v.get("ack").and_then(Value::as_bool) == Some(true)
+        })
+}
+
 /// 知らせを読む。形が合わないものは捨てる（外から来る値として扱う）
 pub fn parse_msg(line: &str) -> Result<GuardMsg> {
     if line.len() > MSG_MAX {
@@ -650,5 +659,13 @@ mod tests {
         assert!(html.contains("data-yanked=\"broken\""));
         assert!(!html.contains("files.pythonhosted.org"));
         assert!(filter_pypi(&mut json!({}), "x", &db(), &pol(), "/").is_err());
+    }
+
+    #[test]
+    fn ack_flag() {
+        assert!(wants_ack(r#"{"v":1,"type":"client","ts":1,"client_port":5,"ack":true}"#));
+        assert!(!wants_ack(r#"{"v":1,"type":"client","ts":1,"client_port":5}"#));
+        assert!(!wants_ack(r#"{"v":1,"type":"pause","ts":1,"until":2,"ack":true}"#));
+        assert!(!wants_ack("garbage"));
     }
 }
