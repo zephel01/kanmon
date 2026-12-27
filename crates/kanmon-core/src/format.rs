@@ -38,6 +38,8 @@ fn kind_label(kind: &str) -> &str {
         "dns_integrity" => "DNS の改ざん検知",
         "bytes_report" => "大量の送信",
         "persistence" => "居座り（自動実行）",
+        "package" => "パッケージの取得（kanmon guard）",
+        "guard" => "kanmon guard の一時的な素通し",
         _ => kind,
     }
 }
@@ -142,6 +144,7 @@ fn persist_kind_label<'a>(k: &'a str, os: Option<&str>) -> &'a str {
         "git_hook" => "Git のフック",
         "autostart" => "自動起動（LaunchAgents・systemd 等）",
         "rc_pipe" => "シェルの設定のダウンロード実行",
+        "pkg_registry" => "パッケージの取得先の設定",
         _ => k,
     }
 }
@@ -213,7 +216,64 @@ fn as_line(v: &Value) -> Option<String> {
     Some(format!("  宛先の回線: AS{n}{name}（{}）", paren.join("・")))
 }
 
+/// kanmon guard の判定（`network.kind = package`）と一時的な素通し（`guard`）の文
+fn guard_text(v: &Value, level: &str, score: i64) -> (String, String) {
+    let kind = s(v, "network.kind").unwrap_or("");
+    let decision = s(v, "kanmon.guard.decision").unwrap_or("");
+    let eco = s(v, "package.type").unwrap_or("");
+    let pkg = format!("{} {}", s(v, "package.name").unwrap_or("?"), s(v, "package.version").unwrap_or(""))
+        .trim_end()
+        .to_string();
+    let what = match (kind, decision) {
+        ("guard", _) => "kanmon guard の一時的な素通しが始まった".to_string(),
+        (_, "block") => format!("{eco} {pkg} を止めた"),
+        (_, "filter") => format!("{eco} {pkg} の情報から既知の悪性の版を外した"),
+        _ => format!("{eco} {pkg} を通した"),
+    };
+    let title = format!("kanmon {} {}点: {what}", level.to_uppercase(), score);
+    let mut lines = vec![format!("【理由】合計 {score} 点（{level}）")];
+    if let Some(sigs) = get_path(v, "kanmon.signals").and_then(|x| x.as_array()) {
+        for h in sigs {
+            let desc = h["description"].as_str().filter(|d| !d.is_empty()).or(h["name"].as_str()).unwrap_or("?");
+            lines.push(format!("・{desc}（{:+}）", h["points"].as_i64().unwrap_or(0)));
+        }
+    }
+    lines.push(String::new());
+    lines.push(format!("【内容】{what}"));
+    if let Some(d) = s(v, "kanmon.guard.detail").filter(|d| !d.is_empty()) {
+        lines.push(format!("  判定: {d}"));
+    }
+    if let Some(id) = s(v, "kanmon.guard.id") {
+        lines.push(format!("  一覧の id: {id}（OpenSSF Malicious Packages）"));
+    }
+    if let Some(until) = get_path(v, "kanmon.guard.paused_until").and_then(|x| x.as_i64()) {
+        if let Some(t) = chrono::DateTime::from_timestamp(until, 0) {
+            lines.push(format!("  期限: {}", t.with_timezone(&chrono::Local).format("%H:%M")));
+        }
+    }
+    if let Some(exe) = s(v, "process.executable") {
+        let chain = strs(v, "process.parent_chain");
+        lines.push(format!("  頼んだプロセス: {exe}"));
+        if !chain.is_empty() {
+            lines.push(format!("  親: {}", chain.join(" ← ")));
+        }
+    }
+    if decision == "block" {
+        lines
+            .push("  ※ 入れる前に止めたので、手元には入っていません。急ぐときは sudo kanmonctl guard pause 15m".into());
+    }
+    if let Some(ts) = s(v, "@timestamp") {
+        lines.push(format!("【時刻】{ts}  id {}", s(v, "event.id").unwrap_or("?")));
+    }
+    (title, lines.join("\n"))
+}
+
 pub fn alert_text(v: &Value) -> (String, String) {
+    if matches!(s(v, "network.kind"), Some("package" | "guard")) {
+        let level = s(v, "kanmon.level").unwrap_or("info");
+        let score = get_path(v, "kanmon.score").and_then(|x| x.as_i64()).unwrap_or(0);
+        return guard_text(v, level, score);
+    }
     if s(v, "network.kind") == Some("persistence") {
         let level = s(v, "kanmon.level").unwrap_or("info");
         let score = get_path(v, "kanmon.score").and_then(|x| x.as_i64()).unwrap_or(0);

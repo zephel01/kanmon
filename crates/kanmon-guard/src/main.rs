@@ -92,7 +92,11 @@ fn header(k: &str, v: &str) -> tiny_http::Header {
 
 fn serve_one(st: &State, f: &dyn kanmon_net::Fetcher, ev: &events::Sender, mut rq: tiny_http::Request) {
     let hv = |name: &str| {
-        rq.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name)).map(|h| h.value.as_str().to_string()).unwrap_or_default()
+        rq.headers()
+            .iter()
+            .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
+            .map(|h| h.value.as_str().to_string())
+            .unwrap_or_default()
     };
     let (host, accept, ctype) = (hv("Host"), hv("Accept"), hv("Content-Type"));
     let method = rq.method().as_str().to_string();
@@ -150,7 +154,8 @@ fn serve_one(st: &State, f: &dyn kanmon_net::Fetcher, ev: &events::Sender, mut r
 
 fn main() -> anyhow::Result<()> {
     let a = Args::parse();
-    let addr: std::net::SocketAddr = a.listen.parse().map_err(|_| anyhow::anyhow!("--listen の形が正しくありません"))?;
+    let addr: std::net::SocketAddr =
+        a.listen.parse().map_err(|_| anyhow::anyhow!("--listen の形が正しくありません"))?;
     if !addr.ip().is_loopback() {
         anyhow::bail!("待ち受けは 127.0.0.1 か [::1] だけにしてください（外から使わせないため）");
     }
@@ -163,9 +168,9 @@ fn main() -> anyhow::Result<()> {
         mal_pubkey: a.mal_pubkey.unwrap_or_else(|| kanmon_core::mal::DEFAULT_PUBKEY.to_string()),
         mal_max_age_s: a.mal_max_age_days as i64 * 86_400,
         pause_file: a.pause_file.unwrap_or_else(default_pause_file),
-        work_dir: a.work_dir.unwrap_or_else(|| {
-            std::env::temp_dir().join(format!("kanmon-guard-{}", unsafe { libc::geteuid() }))
-        }),
+        work_dir: a
+            .work_dir
+            .unwrap_or_else(|| std::env::temp_dir().join(format!("kanmon-guard-{}", unsafe { libc::geteuid() }))),
         max_meta: a.max_meta_mb << 20,
         max_file: a.max_file_mb << 20,
     };
@@ -180,7 +185,8 @@ fn main() -> anyhow::Result<()> {
             st.reload_mal();
         })?;
     }
-    let server = Arc::new(tiny_http::Server::http(addr).map_err(|e| anyhow::anyhow!("待ち受けできません（{addr}）: {e}"))?);
+    let server =
+        Arc::new(tiny_http::Server::http(addr).map_err(|e| anyhow::anyhow!("待ち受けできません（{addr}）: {e}"))?);
     eprintln!(
         "kanmon-guard {}: {addr} で待ち受けます（クールダウン {} 日）",
         env!("CARGO_PKG_VERSION"),

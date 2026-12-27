@@ -814,6 +814,7 @@ dependencies = [
  "flate2",
  "kanmon-core",
  "kanmon-net",
+ "libc",
  "serde",
  "serde_json",
  "sha2 0.10.9",

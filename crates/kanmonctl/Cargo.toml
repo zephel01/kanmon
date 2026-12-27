@@ -10,6 +10,7 @@ rust-version.workspace = true
 kanmon-core = { path = "../kanmon-core" }
 kanmon-net = { path = "../kanmon-net" }
 anyhow.workspace = true
+libc.workspace = true
 serde_json.workspace = true
 clap.workspace = true
 chrono.workspace = true

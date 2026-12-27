@@ -1,0 +1,151 @@
+//! kanmon guard（v0.5.10）からの判定を受けるソケット。
+//!
+//! - Unix ドメインソケット。1 行 1 件の JSON（`kanmon_core::guard::parse_msg` で検証）
+//! - 接続相手の uid を検証する：root・guard の専用ユーザー（`[guard] user`）・`[guard] allowed_uids` のみ
+//! - 状態ソケット（読み取り専用）とは別にする。こちらは書き込み（イベントを足す）ができるので、受ける相手を絞る
+//! - 1 行の長さ・1 秒あたりの件数に上限を置く（溢れたら捨てる）
+
+use anyhow::{Context, Result};
+use kanmon_core::guard::{parse_msg, GuardMsg, MSG_MAX};
+use std::io::{BufRead, BufReader, Read};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{SyncSender, TrySendError};
+use std::time::Instant;
+
+/// 1 接続・1 秒あたりの上限
+const PER_SEC: u32 = 200;
+
+/// ユーザー名から uid を引く
+pub fn uid_of(user: &str) -> Option<u32> {
+    let c = std::ffi::CString::new(user).ok()?;
+    let p = unsafe { libc::getpwnam(c.as_ptr()) };
+    if p.is_null() {
+        None
+    } else {
+        Some(unsafe { (*p).pw_uid })
+    }
+}
+
+/// 受けてよい uid か
+pub fn allowed(uid: u32, list: &[u32]) -> bool {
+    uid == 0 || list.contains(&uid)
+}
+
+/// 1 行ずつ読む（上限を超えた行は捨てる）。読み終えたら None
+fn read_line(r: &mut BufReader<UnixStream>, buf: &mut Vec<u8>) -> Option<bool> {
+    buf.clear();
+    let n = r.by_ref().take(MSG_MAX as u64 + 1).read_until(b'\n', buf).ok()?;
+    if n == 0 {
+        return None;
+    }
+    if buf.last() != Some(&b'\n') {
+        // 長すぎる行：改行まで読み捨てる
+        let mut junk = vec![];
+        loop {
+            junk.clear();
+            let k = r.by_ref().take(64 * 1024).read_until(b'\n', &mut junk).ok()?;
+            if k == 0 {
+                return None;
+            }
+            if junk.last() == Some(&b'\n') {
+                return Some(false);
+            }
+        }
+    }
+    Some(true)
+}
+
+fn handle(s: UnixStream, list: &[u32], tx: &SyncSender<GuardMsg>) {
+    let uid = crate::status::peer_uid(&s);
+    if !uid.is_some_and(|u| allowed(u, list)) {
+        crate::logln!("guard のソケット：許可していない uid {:?} からの接続を閉じました", uid);
+        return;
+    }
+    let mut r = BufReader::new(s);
+    let mut buf = vec![];
+    let mut window = Instant::now();
+    let mut count = 0u32;
+    let mut dropped = 0u32;
+    while let Some(ok) = read_line(&mut r, &mut buf) {
+        if window.elapsed().as_secs() >= 1 {
+            if dropped > 0 {
+                crate::logln!("guard のソケット：多すぎるので {dropped} 件を捨てました");
+            }
+            window = Instant::now();
+            count = 0;
+            dropped = 0;
+        }
+        count += 1;
+        if !ok || count > PER_SEC {
+            dropped += 1;
+            continue;
+        }
+        let Ok(line) = std::str::from_utf8(&buf) else { continue };
+        match parse_msg(line.trim_end()) {
+            Ok(m) => {
+                if let Err(TrySendError::Full(_)) = tx.try_send(m) {
+                    dropped += 1;
+                }
+            }
+            Err(_) => dropped += 1,
+        }
+    }
+}
+
+/// ソケットを開いて受け始める
+pub fn serve(path: &Path, list: Vec<u32>, tx: SyncSender<GuardMsg>) -> Result<PathBuf> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("mkdir {}", dir.display()))?;
+    }
+    if let Ok(md) = std::fs::symlink_metadata(path) {
+        use std::os::unix::fs::FileTypeExt;
+        if md.file_type().is_socket() {
+            std::fs::remove_file(path)?;
+        } else {
+            anyhow::bail!("{} はソケットではありません。削除しません", path.display());
+        }
+    }
+    let listener = UnixListener::bind(path).with_context(|| format!("bind {}", path.display()))?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // guard の専用ユーザーがつなげるよう誰でも接続可。uid の検証は接続後に行う
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
+    }
+    std::thread::Builder::new().name("guard-link".into()).spawn(move || {
+        for s in listener.incoming().flatten() {
+            let (list, tx) = (list.clone(), tx.clone());
+            // guard は 1 本つなぎっぱなしにする。念のため接続ごとにスレッドを分ける
+            let _ = std::thread::Builder::new().name("guard-conn".into()).spawn(move || handle(s, &list, &tx));
+        }
+    })?;
+    Ok(path.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn roundtrip_and_limits() {
+        let p = std::env::temp_dir().join(format!("kg-link-{}.sock", std::process::id()));
+        let me = unsafe { libc::geteuid() };
+        let (tx, rx) = std::sync::mpsc::sync_channel(100);
+        serve(&p, vec![me], tx).unwrap();
+        let mut c = UnixStream::connect(&p).unwrap();
+        let good = r#"{"v":1,"type":"pause","ts":1,"until":99}"#;
+        writeln!(c, "{}", "x".repeat(MSG_MAX + 10)).unwrap();
+        writeln!(c, "garbage").unwrap();
+        writeln!(c, "{good}").unwrap();
+        drop(c);
+        let m = rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+        assert_eq!(m, GuardMsg::Pause { ts: 1, until: 99 });
+        assert!(rx.try_recv().is_err());
+        assert!(allowed(0, &[]));
+        assert!(!allowed(4_000_000_000, &[1]));
+        assert_eq!(uid_of("root"), Some(0));
+        assert_eq!(uid_of("no-such-user-kanmon"), None);
+        let _ = std::fs::remove_file(&p);
+    }
+}

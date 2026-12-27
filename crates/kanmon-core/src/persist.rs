@@ -13,6 +13,7 @@
 //! | `git_hook` | `.git/hooks/*`（`.sample` 以外） |
 //! | `autostart` | LaunchAgents / LaunchDaemons / systemd のユニット |
 //! | `rc_pipe` | シェルの rc にある `curl … | sh` 型の行 |
+//! | `pkg_registry` | `~/.npmrc` の `registry=`・`pip.conf` の `index-url`（kanmon guard を外されていないか。v0.5.10） |
 //!
 //! 走査の対象（どのディレクトリを見るか）は呼び出し側が決める。ここは読む・比べるだけ。
 
@@ -559,6 +560,37 @@ pub fn scan_site_packages(sp: &Path, out: &mut Vec<Item>) {
     }
 }
 
+/// パッケージの取得先の設定行（`~/.npmrc` の `registry=`・`@scope:registry=`、pip.conf の `index-url`・
+/// `extra-index-url`）。トークン等のほかの行は読まない・残さない
+pub fn registry_lines(text: &str) -> Vec<String> {
+    let mut v = vec![];
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('#') || t.starts_with(';') {
+            continue;
+        }
+        let Some((k, val)) = t.split_once('=') else { continue };
+        let k = k.trim().to_ascii_lowercase();
+        let val = val.trim();
+        if (k == "registry" || k.ends_with(":registry") || k == "index-url" || k == "extra-index-url")
+            && !val.is_empty()
+            && !val.contains(char::is_whitespace)
+        {
+            v.push(clip(&format!("{k}={val}"), 300));
+        }
+    }
+    v
+}
+
+/// パッケージの取得先の設定ファイル（ホームからの相対パス）
+pub fn registry_files(os: &str) -> Vec<&'static str> {
+    let mut v = vec![".npmrc", ".config/pip/pip.conf", ".pip/pip.conf"];
+    if os == "macos" {
+        v.push("Library/Application Support/pip/pip.conf");
+    }
+    v
+}
+
 /// ホームディレクトリ直下の、ユーザー全体に効く場所
 fn scan_home(home: &Path, os: &str, out: &mut Vec<Item>, sites: &mut Vec<PathBuf>) {
     for f in ["settings.json", "settings.local.json"] {
@@ -590,6 +622,22 @@ fn scan_home(home: &Path, os: &str, out: &mut Vec<Item>, sites: &mut Vec<PathBuf
     for sp in home_python_sites(home, os) {
         scan_site_packages(&sp, out);
         sites.push(sp);
+    }
+    for f in registry_files(os) {
+        let fp = home.join(f);
+        if let Some(d) = read_small(&fp) {
+            let hash = sha(&d);
+            for line in registry_lines(&text_of(&d)) {
+                // URL を書くのが普通の設定なので、怪しい特徴は付けない
+                out.push(Item {
+                    kind: "pkg_registry".into(),
+                    path: fp.display().to_string(),
+                    detail: line,
+                    hash: hash.clone(),
+                    risky: vec![],
+                });
+            }
+        }
     }
 }
 
@@ -654,7 +702,8 @@ pub fn scan_with_sites(
 /// 走査の範囲の版。範囲を広げたら上げる。kanmond は版が変わったら、差分を出さずに基準を取り直す
 /// （新しく見るようになった場所のものが、まとめて「追加」と出ないように）。
 /// 2：v0.2.6 で pyenv・uv・pipx・conda・poetry・Homebrew 等の site-packages を足した
-pub const SCAN_VERSION: u32 = 2;
+/// 3：v0.5.10 でパッケージの取得先の設定（`pkg_registry`）を足した
+pub const SCAN_VERSION: u32 = 3;
 
 // ---------------------------------------------------------------- 直近の仕込み
 
@@ -719,6 +768,29 @@ pub fn diff(old: &[Item], new: &[Item]) -> Vec<Change> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registry_lines_only_registry() {
+        let npmrc = "registry=http://127.0.0.1:18873/npm/\n//registry.npmjs.org/:_authToken=SECRET\n@corp:registry = https://npm.example.com/\n# registry=https://old\n";
+        assert_eq!(
+            registry_lines(npmrc),
+            vec!["registry=http://127.0.0.1:18873/npm/", "@corp:registry=https://npm.example.com/"]
+        );
+        let pip = "[global]\nindex-url = http://127.0.0.1:18873/pypi/simple/\ntimeout = 60\n[install]\nextra-index-url=https://pypi.example.com/simple\n";
+        assert_eq!(
+            registry_lines(pip),
+            vec!["index-url=http://127.0.0.1:18873/pypi/simple/", "extra-index-url=https://pypi.example.com/simple"]
+        );
+        let d = std::env::temp_dir().join(format!("kp-reg-{}", std::process::id()));
+        std::fs::create_dir_all(d.join(".config/pip")).unwrap();
+        std::fs::write(d.join(".npmrc"), npmrc).unwrap();
+        std::fs::write(d.join(".config/pip/pip.conf"), pip).unwrap();
+        let items = scan(&[], std::slice::from_ref(&d), "linux", false, 1);
+        let regs: Vec<&Item> = items.iter().filter(|i| i.kind == "pkg_registry").collect();
+        assert_eq!(regs.len(), 4);
+        assert!(regs.iter().all(|i| i.risky.is_empty() && !i.detail.contains("SECRET")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn claude_hooks_found() {

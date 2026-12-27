@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.kanmon.guard</string>
+  <!-- kanmon guard：127.0.0.1:18873 だけで待ち受ける npm・PyPI の代理（v0.5.10）。
+       外から来るパッケージ情報を root に読ませないため、権限なしの専用ユーザー _kanmonguard で動かす。
+       クールダウン等を変えるときは引数を足す（例：<string>--cooldown-days</string><string>7</string>） -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/sbin/kanmon-guard</string>
+    <string>--work-dir</string>
+    <string>/Library/Caches/kanmon-guard</string>
+  </array>
+  <key>UserName</key><string>_kanmonguard</string>
+  <key>GroupName</key><string>_kanmonguard</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>AssociatedBundleIdentifiers</key><array><string>io.github.zephel01.kanmon</string></array>
+  <key>StandardErrorPath</key><string>/Library/Logs/kanmon/guard.log</string>
+</dict>
+</plist>

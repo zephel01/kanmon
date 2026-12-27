@@ -56,7 +56,9 @@ impl Reason {
     pub fn message(&self) -> String {
         match self {
             Reason::Malicious(id) => format!("既知の悪性パッケージです（{id}）"),
-            Reason::Cooldown(age) => format!("公開から {} 時間しかたっていません（クールダウン中）", (*age).max(0) / 3600),
+            Reason::Cooldown(age) => {
+                format!("公開から {} 時間しかたっていません（クールダウン中）", (*age).max(0) / 3600)
+            }
             Reason::NoTime => "公開日時が分からないため確かめられません".into(),
             Reason::Malformed => "版・ファイル名・ハッシュの形が読めません".into(),
         }
@@ -132,7 +134,8 @@ fn prerelease(v: &str) -> bool {
 /// （`latest` は残った版のうち最も新しい正式版、無ければ最も新しい版。ほかのタグは消えた版を指すなら外す）
 pub fn filter_npm(doc: &mut Value, name: &str, mal: &MalDb, p: &Policy) -> Result<Filtered> {
     let times: Vec<(String, Option<i64>)> = {
-        let versions = doc.get("versions").and_then(Value::as_object).ok_or_else(|| anyhow!("versions がありません"))?;
+        let versions =
+            doc.get("versions").and_then(Value::as_object).ok_or_else(|| anyhow!("versions がありません"))?;
         versions
             .keys()
             .map(|v| (v.clone(), doc.get("time").and_then(|t| t.get(v)).and_then(Value::as_str).and_then(parse_time)))
@@ -328,6 +331,91 @@ pub fn filter_pypi(doc: &mut Value, project: &str, mal: &MalDb, p: &Policy, file
     Ok(out)
 }
 
+// ---------------------------------------------------------------- kanmon-guard → kanmond の知らせ
+
+/// 知らせ 1 行の上限
+pub const MSG_MAX: usize = 4096;
+
+/// kanmon-guard から kanmond への知らせ（1 行 1 件の JSON）
+#[derive(Debug, Clone, PartialEq)]
+pub enum GuardMsg {
+    Decision {
+        ts: i64,
+        eco: Eco,
+        name: String,
+        version: Option<String>,
+        block: bool,
+        reason: String,
+        id: Option<String>,
+        detail: String,
+        what: String,
+        /// 頼んだ側（npm・pip）の送信元ポート。kanmond がプロセスを引く
+        client_port: Option<u16>,
+    },
+    Pause {
+        ts: i64,
+        until: i64,
+    },
+}
+
+const REASONS: &[&str] =
+    &["malicious", "cooldown", "no_time", "malformed", "unverifiable", "hash_mismatch", "all_removed", "paused", "ok"];
+
+/// 知らせを読む。形が合わないものは捨てる（外から来る値として扱う）
+pub fn parse_msg(line: &str) -> Result<GuardMsg> {
+    if line.len() > MSG_MAX {
+        bail!("長すぎます");
+    }
+    let v: Value = serde_json::from_str(line)?;
+    if v.get("v").and_then(Value::as_i64) != Some(1) {
+        bail!("版が違います");
+    }
+    let ts = v.get("ts").and_then(Value::as_i64).ok_or_else(|| anyhow!("ts がありません"))?;
+    let text = |k: &str, max: usize| -> Option<String> {
+        v.get(k).and_then(Value::as_str).map(|s| s.chars().filter(|c| !c.is_control()).take(max).collect())
+    };
+    match v.get("type").and_then(Value::as_str) {
+        Some("pause") => {
+            let until = v.get("until").and_then(Value::as_i64).ok_or_else(|| anyhow!("until がありません"))?;
+            Ok(GuardMsg::Pause { ts, until })
+        }
+        Some("decision") => {
+            let eco = v.get("eco").and_then(Value::as_str).and_then(Eco::parse).ok_or_else(|| anyhow!("eco"))?;
+            let name = text("name", 214).ok_or_else(|| anyhow!("name"))?;
+            let ok_name = match eco {
+                Eco::Npm => valid_npm_name(&name),
+                Eco::Pypi => valid_pypi_name(&name),
+            };
+            if !ok_name {
+                bail!("名前の形が違います");
+            }
+            let version = match v.get("version") {
+                Some(Value::String(s)) if valid_version(s) => Some(s.clone()),
+                None | Some(Value::Null) => None,
+                _ => bail!("版の形が違います"),
+            };
+            let reason =
+                text("reason", 32).filter(|r| REASONS.contains(&r.as_str())).ok_or_else(|| anyhow!("reason"))?;
+            let what =
+                text("what", 16).filter(|w| ["tarball", "file", "meta"].contains(&w.as_str())).unwrap_or_default();
+            let id = text("id", 64).filter(|x| x.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+            Ok(GuardMsg::Decision {
+                ts,
+                eco,
+                name,
+                version,
+                block: v.get("block").and_then(Value::as_bool).unwrap_or(true),
+                reason,
+                id,
+                detail: text("detail", 400).unwrap_or_default(),
+                what,
+                client_port: v.get("client_port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()),
+            })
+        }
+        _ => bail!("種類が違います"),
+    }
+}
+
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
@@ -340,8 +428,7 @@ pub fn pypi_html(doc: &Value, project: &str) -> String {
         html_escape(project)
     );
     for f in doc.get("files").and_then(Value::as_array).into_iter().flatten() {
-        let (Some(url), Some(name)) =
-            (f.get("url").and_then(Value::as_str), f.get("filename").and_then(Value::as_str))
+        let (Some(url), Some(name)) = (f.get("url").and_then(Value::as_str), f.get("filename").and_then(Value::as_str))
         else {
             continue;
         };
@@ -375,7 +462,8 @@ mod tests {
     const DAY: i64 = 86_400;
 
     fn db() -> MalDb {
-        MalDb::parse("KMAL1\t1\t3\nnpm\tevil\tMAL-1\t*\nnpm\tis-number\tMAL-T\tv=7.0.0\npypi\tbad-pkg\tMAL-2\tv=1.0\n").unwrap()
+        MalDb::parse("KMAL1\t1\t3\nnpm\tevil\tMAL-1\t*\nnpm\tis-number\tMAL-T\tv=7.0.0\npypi\tbad-pkg\tMAL-2\tv=1.0\n")
+            .unwrap()
     }
 
     fn pol() -> Policy {
@@ -477,6 +565,41 @@ mod tests {
     }
 
     #[test]
+    fn guard_messages() {
+        let m = parse_msg(r#"{"v":1,"type":"decision","ts":5,"eco":"npm","name":"is-number","version":"7.0.0","block":true,"reason":"malicious","id":"MAL-2025-1","detail":"x\u0007y","what":"tarball","client_port":51234}"#).unwrap();
+        assert_eq!(
+            m,
+            GuardMsg::Decision {
+                ts: 5,
+                eco: Eco::Npm,
+                name: "is-number".into(),
+                version: Some("7.0.0".into()),
+                block: true,
+                reason: "malicious".into(),
+                id: Some("MAL-2025-1".into()),
+                detail: "xy".into(),
+                what: "tarball".into(),
+                client_port: Some(51234)
+            }
+        );
+        assert_eq!(
+            parse_msg(r#"{"v":1,"type":"pause","ts":1,"until":99}"#).unwrap(),
+            GuardMsg::Pause { ts: 1, until: 99 }
+        );
+        for bad in [
+            r#"{"v":2,"type":"pause","ts":1,"until":9}"#,
+            r#"{"v":1,"type":"decision","ts":1,"eco":"npm","name":"../x","reason":"ok"}"#,
+            r#"{"v":1,"type":"decision","ts":1,"eco":"cargo","name":"x","reason":"ok"}"#,
+            r#"{"v":1,"type":"decision","ts":1,"eco":"npm","name":"x","reason":"rm -rf"}"#,
+            r#"{"v":1,"type":"decision","ts":1,"eco":"npm","name":"x","version":"1 2","reason":"ok"}"#,
+            "not json",
+        ] {
+            assert!(parse_msg(bad).is_err(), "{bad}");
+        }
+        assert!(parse_msg(&format!(r#"{{"v":1,"type":"pause","ts":1,"until":9,"p":"{}"}}"#, "a".repeat(5000))).is_err());
+    }
+
+    #[test]
     fn pypi_filter_and_html() {
         let h = |c: char| c.to_string().repeat(64);
         let mut doc = json!({
@@ -512,7 +635,8 @@ mod tests {
         );
         assert!(f0.get("core-metadata").is_none());
         let html = pypi_html(&doc, "bad-pkg");
-        assert!(html.contains(&format!("bad_pkg-0.9-py3-none-any.whl#sha256={}\" data-requires-python=\"&gt;=3.8\"", h('a'))));
+        assert!(html
+            .contains(&format!("bad_pkg-0.9-py3-none-any.whl#sha256={}\" data-requires-python=\"&gt;=3.8\"", h('a'))));
         assert!(html.contains("data-yanked=\"broken\""));
         assert!(!html.contains("files.pythonhosted.org"));
         assert!(filter_pypi(&mut json!({}), "x", &db(), &pol(), "/").is_err());

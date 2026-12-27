@@ -1,0 +1,75 @@
+# kanmon guard（手元のレジストリの代理、v0.5.10）。
+# - network.kind = package：guard の判定（block 止めた・filter 悪性の版だけ外した・allow 通した）。kanmon.guard.* と package.*
+# - network.kind = guard：一時的な素通し（sudo kanmonctl guard pause）が始まった
+# - G1・G2 は kanmond の [guard] enabled = true（npm・pip が guard を通る前提）のときだけ当たる
+# uv は v0.5.10 では guard の対象外（uv.lock に代理の URL が残るため）。G1 からも外している。
+lists:
+  # guard を通すパッケージマネージャ（インタプリタ経由のものはスクリプト名でも一致する）
+  guard_clients: [npm, npm-cli.js, npx, npx-cli.js, pnpm, pnpm.cjs, pnpm.js, yarn, yarn.js, yarn.cjs, pip, pip3, pipx]
+  # guard の上流（ここへ直接つながるのが迂回）
+  guard_upstreams: [registry.npmjs.org, pypi.org, files.pythonhosted.org]
+
+detections:
+  - id: G1
+    name: guard_bypass
+    points: 60
+    description: kanmon guard を使う設定なのに、パッケージマネージャがレジストリへ直接つないだ（guard の迂回。--registry の指定・設定の書き換え等）
+    kinds: [connect]
+    when:
+      all:
+        - { field: kanmon.guard_active, op: eq, value: true }
+        - { field: destination.domain, op: in, value: "@guard_upstreams", ci: true }
+        - any:
+            - { field: process.name, op: in, value: "@guard_clients", ci: true }
+            - { field: process.script, op: regex, value: "(^|/)(npm-cli|npx-cli|pnpm|yarn)\\.c?js$|^module:pip$|(^|/)pip3?$" }
+            - { field: process.parent_chain, op: in, value: "@guard_clients", ci: true }
+        - not: { field: process.parent_chain, op: in, value: [uv, uvx, kanmon-guard], ci: true }
+        - not: { field: process.name, op: in, value: [uv, uvx, kanmon-guard], ci: true }
+
+  - id: G2
+    name: guard_config_changed
+    points: 30
+    description: kanmon guard を使う設定なのに、npm・pip の取得先が guard 以外に変わった（または guard の行が消えた）
+    kinds: [persistence]
+    when:
+      all:
+        - { field: kanmon.guard_active, op: eq, value: true }
+        - { field: kanmon.persist.kind, op: eq, value: pkg_registry }
+        - any:
+            - all:
+                - { field: kanmon.persist.change, op: in, value: [added, changed] }
+                - not: { field: kanmon.persist.detail, op: regex, value: "^(registry|index-url)=http://(127\\.0\\.0\\.1|localhost):18873/" }
+            - all:
+                - { field: kanmon.persist.change, op: eq, value: removed }
+                - { field: kanmon.persist.detail, op: regex, value: "^(registry|index-url)=http://(127\\.0\\.0\\.1|localhost):18873/" }
+
+  - id: G3
+    name: guard_blocked
+    points: 60
+    description: kanmon guard がパッケージを止めた（公開直後・確かめられない・ハッシュ不一致 等。理由は kanmon.guard.reason）
+    kinds: [package]
+    when: { field: kanmon.guard.decision, op: eq, value: block }
+
+  - id: G3m
+    name: guard_blocked_malicious
+    points: 40
+    description: 止めたのは既知の悪性パッケージ（OpenSSF Malicious Packages に載っている）
+    kinds: [package]
+    when:
+      all:
+        - { field: kanmon.guard.decision, op: eq, value: block }
+        - { field: kanmon.guard.reason, op: eq, value: malicious }
+
+  - id: G5
+    name: guard_filtered_malicious
+    points: 30
+    description: パッケージ情報から既知の悪性の版を外した（ほかの版は入れられる。その版を指定している依存やロックファイルが無いか確かめる）
+    kinds: [package]
+    when: { field: kanmon.guard.decision, op: eq, value: filter }
+
+  - id: G4
+    name: guard_paused
+    points: 30
+    description: kanmon guard の一時的な素通しが始まった（期限まで、公開直後の版や確かめられないものも通す。悪性の一覧とハッシュは見続ける）
+    kinds: [guard]
+    when: { field: kanmon.guard.decision, op: eq, value: pause }

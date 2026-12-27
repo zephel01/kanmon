@@ -142,20 +142,23 @@ fn unverifiable(eco: Eco, name: &str, version: Option<&str>, what: &'static str,
 }
 
 fn blocked(eco: Eco, name: &str, version: Option<&str>, what: &'static str, r: &Reason) -> Reply {
-    Reply::error(403, &format!("{name}{} を止めました：{}", version.map(|v| format!(" {v}")).unwrap_or_default(), r.message()))
-        .with(Decision {
-            eco,
-            name: name.into(),
-            version: version.map(str::to_string),
-            block: true,
-            reason: r.code().into(),
-            id: match r {
-                Reason::Malicious(id) => Some(id.clone()),
-                _ => None,
-            },
-            detail: r.message(),
-            what,
-        })
+    Reply::error(
+        403,
+        &format!("{name}{} を止めました：{}", version.map(|v| format!(" {v}")).unwrap_or_default(), r.message()),
+    )
+    .with(Decision {
+        eco,
+        name: name.into(),
+        version: version.map(str::to_string),
+        block: true,
+        reason: r.code().into(),
+        id: match r {
+            Reason::Malicious(id) => Some(id.clone()),
+            _ => None,
+        },
+        detail: r.message(),
+        what,
+    })
 }
 
 pub fn handle(st: &State, f: &dyn Fetcher, r: &Req) -> Reply {
@@ -197,7 +200,10 @@ fn npm(st: &State, f: &dyn Fetcher, r: &Req, rest: &str) -> Reply {
         };
     }
     if r.method != "GET" && r.method != "HEAD" {
-        return Reply::error(405, "読み取り（GET）だけを扱います。publish 等は registry.npmjs.org へ直接行ってください");
+        return Reply::error(
+            405,
+            "読み取り（GET）だけを扱います。publish 等は registry.npmjs.org へ直接行ってください",
+        );
     }
     // `<名前>` か `<名前>/-/<ファイル>`。スコープ付きは `@s/p` と `@s%2fp` の両方が来る
     let (raw_name, file) = match rest.split_once("/-/") {
@@ -231,36 +237,59 @@ fn npm_meta(name: &str, doc: &Value, db: &kanmon_core::mal::MalDb, p: &Policy) -
     };
     let mut rep = if res.kept == 0 {
         let why = res.removed.first().map(|(_, r)| r.message()).unwrap_or_else(|| "版がありません".into());
-        Reply::error(403, &format!("{name} の版はすべて止めています（{why}）")).with(Decision {
-            eco: Eco::Npm,
-            name: name.into(),
-            version: None,
-            block: true,
-            reason: "all_removed".into(),
-            id: None,
-            detail: why,
-            what: "meta",
-        })
+        Reply::error(403, &format!("{name} の版はすべて止めています（{why}）")).with(all_removed(
+            Eco::Npm,
+            name,
+            &res.removed,
+        ))
     } else {
         annotate(&mut d, "_kanmonGuard", &res.removed);
-        Reply::json(200, &d)
+        let mut r = Reply::json(200, &d);
+        r.decisions = filtered(Eco::Npm, name, &res.removed, "パッケージ情報");
+        r
     };
-    // 悪性の版を外したことは知らせる（クールダウンで外したものは日常なので知らせない）
-    for (v, r) in &res.removed {
-        if let Reason::Malicious(id) = r {
-            rep.decisions.push(Decision {
-                eco: Eco::Npm,
+    rep.decisions.truncate(20);
+    rep
+}
+
+/// 全版を外したときの判定（すべて悪性なら reason は malicious）
+fn all_removed(eco: Eco, name: &str, removed: &[(String, Reason)]) -> Decision {
+    let mal = removed.iter().find_map(|(_, r)| match r {
+        Reason::Malicious(id) => Some(id.clone()),
+        _ => None,
+    });
+    let all_mal = !removed.is_empty() && removed.iter().all(|(_, r)| matches!(r, Reason::Malicious(_)));
+    Decision {
+        eco,
+        name: name.into(),
+        version: None,
+        block: true,
+        reason: if all_mal { "malicious" } else { "all_removed" }.into(),
+        id: if all_mal { mal } else { None },
+        detail: removed.first().map(|(_, r)| r.message()).unwrap_or_default(),
+        what: "meta",
+    }
+}
+
+/// 一部の版を外したとき：悪性の版を外したことだけを知らせる（入れる処理は続くので block ではない。
+/// kanmond は filter として扱う）。クールダウンで外したものは日常なので知らせない
+fn filtered(eco: Eco, name: &str, removed: &[(String, Reason)], place: &str) -> Vec<Decision> {
+    removed
+        .iter()
+        .filter_map(|(v, r)| match r {
+            Reason::Malicious(id) => Some(Decision {
+                eco,
                 name: name.into(),
                 version: Some(v.clone()),
-                block: true,
+                block: false,
                 reason: "malicious".into(),
                 id: Some(id.clone()),
-                detail: format!("パッケージ情報から外しました：{}", r.message()),
+                detail: format!("{place}から外しました：{}", r.message()),
                 what: "meta",
-            });
-        }
-    }
-    rep
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 fn npm_tarball(
@@ -325,38 +354,20 @@ fn pypi_index(st: &State, f: &dyn Fetcher, r: &Req, raw: &str) -> Reply {
         }
     };
     if res.kept == 0 && !res.removed.is_empty() {
-        rep.decisions.push(Decision {
-            eco: Eco::Pypi,
-            name: project.clone(),
-            version: None,
-            block: true,
-            reason: "all_removed".into(),
-            id: None,
-            detail: res.removed[0].1.message(),
-            what: "meta",
-        });
+        rep.decisions.push(all_removed(Eco::Pypi, &project, &res.removed));
+    } else {
+        rep.decisions = filtered(Eco::Pypi, &project, &res.removed, "索引");
     }
-    for (v, r) in &res.removed {
-        if let Reason::Malicious(id) = r {
-            rep.decisions.push(Decision {
-                eco: Eco::Pypi,
-                name: project.clone(),
-                version: Some(v.clone()),
-                block: true,
-                reason: "malicious".into(),
-                id: Some(id.clone()),
-                detail: format!("索引から外しました：{}", r.message()),
-                what: "meta",
-            });
-        }
-    }
+    rep.decisions.truncate(20);
     rep
 }
 
 fn pypi_file(st: &State, f: &dyn Fetcher, rest: &str) -> Reply {
     let parts: Vec<&str> = rest.splitn(3, '/').collect();
     let [project, sha, filename] = parts[..] else { return Reply::error(404, "見つかりません") };
-    let Some(filename) = unescape(filename) else { return Reply::error(400, "ファイル名の形が正しくありません") };
+    let Some(filename) = unescape(filename) else {
+        return Reply::error(400, "ファイル名の形が正しくありません");
+    };
     if !guard::valid_pypi_name(project) || normalize(Eco::Pypi, project) != project || sha.len() != 64 {
         return Reply::error(400, "パスの形が正しくありません");
     }
@@ -394,7 +405,18 @@ fn pypi_file(st: &State, f: &dyn Fetcher, rest: &str) -> Reply {
     // 索引の URL は相対のことがある（PEP 503）。pypi.org の索引は絶対 URL を返す
     let url = if url.starts_with("https://") { url.to_string() } else { format!("{PYPI_UP}/{project}/{url}") };
     let ctype = "application/octet-stream";
-    fetch_verified(st, f, Eco::Pypi, project, &ver, &url, Digest::Sha256Hex(sha.to_ascii_lowercase()), "file", paused, ctype)
+    fetch_verified(
+        st,
+        f,
+        Eco::Pypi,
+        project,
+        &ver,
+        &url,
+        Digest::Sha256Hex(sha.to_ascii_lowercase()),
+        "file",
+        paused,
+        ctype,
+    )
 }
 
 // ---------------------------------------------------------------- 共通：取得とハッシュの照合
@@ -457,12 +479,14 @@ fn fetch_verified(
             Some(p) => ok("paused", format!("一時的な素通し中（{} まで）", p.until_text())),
             None => ok("ok", String::new()),
         }),
-        Ok(None) => Reply::error(502, "ハッシュが合いません（レジストリの記録と違うファイルが届きました）").with(Decision {
-            block: true,
-            reason: "hash_mismatch".into(),
-            detail: format!("ハッシュが合いません: {url}"),
-            ..ok("", String::new())
-        }),
+        Ok(None) => {
+            Reply::error(502, "ハッシュが合いません（レジストリの記録と違うファイルが届きました）").with(Decision {
+                block: true,
+                reason: "hash_mismatch".into(),
+                detail: format!("ハッシュが合いません: {url}"),
+                ..ok("", String::new())
+            })
+        }
         Err(e) => match kanmon_net::status_of(&e) {
             Some(404) => Reply::error(404, "見つかりません"),
             _ => unverifiable(eco, name, Some(ver), what, &format!("取得できません: {e:#}")),
@@ -585,8 +609,10 @@ mod tests {
         // 悪性（全版）：packument は 403 と、悪性の版を外した知らせ
         let r = handle(&st, &f, &req("/npm/evil"));
         assert_eq!(r.status, 403);
-        let reasons: Vec<&str> = r.decisions.iter().map(|d| d.reason.as_str()).collect();
-        assert_eq!(reasons, vec!["all_removed", "malicious"]);
+        // すべて悪性なら 1 件の block（reason は malicious）
+        assert_eq!(r.decisions.len(), 1);
+        assert_eq!((r.decisions[0].reason.as_str(), r.decisions[0].block), ("malicious", true));
+        assert_eq!(r.decisions[0].id.as_deref(), Some("MAL-1"));
         let r = handle(&st, &f, &req("/npm/evil/-/evil-1.0.0.tgz"));
         assert_eq!((r.status, r.decisions[0].id.as_deref()), (403, Some("MAL-1")));
         // 上流に無い
@@ -596,11 +622,8 @@ mod tests {
         assert_eq!(handle(&st, &f, &req("/npm/../etc/passwd")).status, 400);
         assert_eq!(handle(&st, &f, &Req { method: "PUT", ..req("/npm/is-number") }).status, 405);
         // audit は中継
-        let mut r = handle(
-            &st,
-            &f,
-            &Req { method: "POST", body: b"{}", ..req("/npm/-/npm/v1/security/advisories/bulk") },
-        );
+        let mut r =
+            handle(&st, &f, &Req { method: "POST", body: b"{}", ..req("/npm/-/npm/v1/security/advisories/bulk") });
         assert_eq!(body(&mut r), b"https://registry.npmjs.org/-/npm/v1/security/advisories/bulk 2".to_vec());
         // パッケージ情報はキャッシュから（上流には 1 回ずつ）
         let calls = f.calls.lock().unwrap();
@@ -666,7 +689,8 @@ mod tests {
         assert_eq!(v["files"].as_array().unwrap().len(), 1);
         let url = v["files"][0]["url"].as_str().unwrap().to_string();
         assert!(url.starts_with("http://127.0.0.1:18873/pypi/files/bad-pkg/"));
-        assert_eq!(r.decisions[0].reason, "malicious");
+        // 一部の版だけ悪性：入れる処理は続くので block ではない（kanmond は filter として扱う）
+        assert_eq!((r.decisions[0].reason.as_str(), r.decisions[0].block), ("malicious", false));
         // HTML の索引（古い pip）
         let mut r = handle(&st, &f, &req("/pypi/simple/bad-pkg/"));
         assert!(String::from_utf8(body(&mut r)).unwrap().contains("bad_pkg-0.9-py3-none-any.whl#sha256="));

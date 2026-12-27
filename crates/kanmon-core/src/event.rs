@@ -63,7 +63,41 @@ pub struct Event {
     /// 対象のファイル（ECS の `file.*`）。hosts の書き換え等
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<File>,
+    /// パッケージ（ECS の `package.*`）。kanmon guard の判定（`network.kind = package`）と inspect で使う
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<PackageField>,
     pub kanmon: KanmonInfo,
+}
+
+/// ECS の `package.*`
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PackageField {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// npm / pypi
+    #[serde(rename = "type")]
+    pub type_: String,
+}
+
+/// kanmon guard の判定（`kanmon.guard.*`、v0.5.10）
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GuardFacts {
+    /// allow / block / pause
+    pub decision: String,
+    /// malicious / cooldown / no_time / malformed / unverifiable / hash_mismatch / all_removed / paused / ok
+    pub reason: String,
+    /// 悪性一覧の OSV の id
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    /// tarball / file / meta
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub what: String,
+    /// 一時的な素通しの期限（UNIX 秒）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_until: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -343,6 +377,12 @@ pub struct KanmonInfo {
     /// プロセスごとの「いつもの形」との違い（`kanmon.profile.*`）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<ProfileFacts>,
+    /// kanmon guard を使う設定（kanmond の `[guard] enabled`）。迂回（G1）・設定の改ざん（G2）の前提。v0.5.10
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guard_active: bool,
+    /// kanmon guard の判定（`network.kind = package` / `guard`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<GuardFacts>,
 }
 
 /// プロセスごとの「いつもの形」との違い（`kanmon.profile.*`）。学習期間中は記録するだけで、違いは立てない

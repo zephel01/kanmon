@@ -22,6 +22,7 @@ mod capture;
 mod config;
 mod dnswatch;
 mod feeds;
+mod guardlink;
 mod identity;
 mod logfile;
 mod maldata;

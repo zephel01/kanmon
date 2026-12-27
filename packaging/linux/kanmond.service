@@ -18,6 +18,10 @@ ReadWritePaths=/var/lib/kanmon /var/log/kanmon
 # 状態ソケット /run/kanmon/kanmond.sock
 RuntimeDirectory=kanmon
 RuntimeDirectoryMode=0755
+# 状態ソケットと同じ場所に、kanmon guard の判定を受けるソケット /run/kanmon/guard.sock（v0.5.10）
+# 悪性パッケージの一覧 /var/cache/kanmon/mal（v0.5.9。kanmonctl・kanmon guard が読むので 0755）
+CacheDirectory=kanmon
+CacheDirectoryMode=0755
 ProtectHome=read-only
 PrivateTmp=false
 NoNewPrivileges=true

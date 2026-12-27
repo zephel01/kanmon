@@ -3,7 +3,7 @@
 #   build-linux-packages.sh deb   … ubuntu-22.04 で。libpcap.so.0.8（Debian 系の名前）にリンクする
 #   build-linux-packages.sh rpm   … almalinux:9 のコンテナで。libpcap.so.1（Fedora・RHEL 系の名前）にリンクする
 # libpcap のライブラリの名前が Debian 系と Fedora・RHEL 系で違うので、別々の環境でビルドする。
-# 前提：cargo build --release -p kanmond -p kanmonctl 済み、cargo-deb・cargo-generate-rpm が入っている。
+# 前提：cargo build --release -p kanmond -p kanmonctl -p kanmon-guard 済み、cargo-deb・cargo-generate-rpm が入っている。
 # 版は Cargo.toml の [workspace.package] から読む。rpm の版には - が使えないので ~ にする
 # （0.5.0-beta.1 → 0.5.0~beta.1。~ は正式版より前に並ぶ）
 set -euo pipefail

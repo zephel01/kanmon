@@ -11,7 +11,7 @@ check_build_version() {
     echo "Cargo.toml から版を読めません" >&2
     return 1
   fi
-  for bin in kanmond kanmonctl; do
+  for bin in kanmond kanmonctl kanmon-guard; do
     if [ ! -x "$root/target/release/$bin" ]; then
       echo "target/release/$bin がありません。先に cargo build --release を実行してください（sudo なしで）" >&2
       return 1

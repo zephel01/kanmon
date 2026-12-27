@@ -1,0 +1,508 @@
+//! `kanmonctl guard`：kanmon guard（手元のレジストリの代理、v0.5.10）を使う設定と状態。
+//!
+//! - `setup`：`~/.npmrc` の `registry=` と pip.conf の `index-url` を guard に向ける（前のファイルは控えを取る）
+//! - `remove`：guard に向けた行を外し、控えにあった前の値に戻す（setup の後に足した行は残す）
+//! - `status`：guard の状態（一覧の件数・クールダウン・素通し）と、この利用者の設定
+//! - `pause 15m` / `resume`（sudo）：一時的な素通し。root の持ち物のファイルに期限を書く（最長 60 分）
+//!
+//! 設定ファイルは自分の分だけを書き換える。プロジェクトの `.npmrc` や環境変数が別の取得先を指すときは、
+//! 上書きせずに知らせる。
+
+use anyhow::{anyhow, bail, Context, Result};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub const DEFAULT_PORT: u16 = 18873;
+
+pub fn npm_url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/npm/")
+}
+
+pub fn pip_url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/pypi/simple/")
+}
+
+/// guard に向けた値か（ポートは問わない）
+pub fn is_guard_url(v: &str) -> bool {
+    let v = v.trim();
+    (v.starts_with("http://127.0.0.1:") || v.starts_with("http://localhost:"))
+        && (v.contains("/npm") || v.contains("/pypi/simple"))
+}
+
+/// 素通しのファイルの既定（kanmon-guard の既定と同じ）
+pub fn default_pause_file() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        "/var/run/kanmon-guard.pause".into()
+    } else {
+        "/run/kanmon/guard.pause".into()
+    }
+}
+
+fn kv(line: &str) -> Option<(String, String)> {
+    let t = line.trim();
+    if t.starts_with('#') || t.starts_with(';') {
+        return None;
+    }
+    let (k, v) = t.split_once('=')?;
+    Some((k.trim().to_ascii_lowercase(), v.trim().to_string()))
+}
+
+fn join(lines: &[String]) -> String {
+    let mut s = lines.join("\n");
+    s.push('\n');
+    s
+}
+
+/// `.npmrc` の `registry=` を `url` にする（無ければ先頭に足す）。ほかの行（トークン等）はそのまま
+pub fn set_npm_registry(text: &str, url: &str) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let mut done = false;
+    for l in lines.iter_mut() {
+        if kv(l).is_some_and(|(k, _)| k == "registry") {
+            *l = format!("registry={url}");
+            done = true;
+        }
+    }
+    if !done {
+        lines.insert(0, format!("registry={url}"));
+    }
+    join(&lines)
+}
+
+/// `.npmrc` の guard の `registry=` を外す。`previous` があればその値に戻す
+pub fn unset_npm_registry(text: &str, previous: Option<&str>) -> String {
+    let mut out = vec![];
+    for l in text.lines() {
+        match kv(l) {
+            Some((k, v)) if k == "registry" && is_guard_url(&v) => {
+                if let Some(p) = previous {
+                    out.push(format!("registry={p}"));
+                }
+            }
+            _ => out.push(l.to_string()),
+        }
+    }
+    if out.iter().all(|l| l.trim().is_empty()) {
+        return String::new();
+    }
+    join(&out)
+}
+
+/// 控え（setup の前のファイル）にあった値
+pub fn previous_value(backup: &str, key: &str) -> Option<String> {
+    backup.lines().filter_map(kv).find(|(k, v)| k == key && !is_guard_url(v)).map(|(_, v)| v)
+}
+
+/// pip.conf の `[global]` の `index-url` を `url` にする（節や行が無ければ足す）
+pub fn set_pip_index(text: &str, url: &str) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let mut sec = String::new();
+    let mut global_at = None;
+    let mut done = false;
+    for (i, l) in lines.iter_mut().enumerate() {
+        let t = l.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            sec = t[1..t.len() - 1].trim().to_ascii_lowercase();
+            if sec == "global" {
+                global_at = Some(i);
+            }
+            continue;
+        }
+        if sec == "global" && kv(l).is_some_and(|(k, _)| k == "index-url" || k == "index_url") {
+            *l = format!("index-url = {url}");
+            done = true;
+        }
+    }
+    if !done {
+        match global_at {
+            Some(i) => lines.insert(i + 1, format!("index-url = {url}")),
+            None => {
+                if !lines.is_empty() && !lines.last().is_some_and(|l| l.trim().is_empty()) {
+                    lines.push(String::new());
+                }
+                lines.push("[global]".into());
+                lines.push(format!("index-url = {url}"));
+            }
+        }
+    }
+    join(&lines)
+}
+
+/// pip.conf の guard の `index-url` を外す。`previous` があればその値に戻す
+pub fn unset_pip_index(text: &str, previous: Option<&str>) -> String {
+    let mut out = vec![];
+    for l in text.lines() {
+        match kv(l) {
+            Some((k, v)) if (k == "index-url" || k == "index_url") && is_guard_url(&v) => {
+                if let Some(p) = previous {
+                    out.push(format!("index-url = {p}"));
+                }
+            }
+            _ => out.push(l.to_string()),
+        }
+    }
+    // 中身が [global] だけになったら空にする
+    if out.iter().all(|l| l.trim().is_empty() || l.trim().eq_ignore_ascii_case("[global]")) {
+        return String::new();
+    }
+    join(&out)
+}
+
+fn home() -> Result<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| anyhow!("HOME が分かりません"))
+}
+
+/// pip が読む利用者の設定ファイル（書く先）
+fn pip_conf(home: &Path) -> PathBuf {
+    let mac = home.join("Library/Application Support/pip");
+    if cfg!(target_os = "macos") && mac.is_dir() {
+        mac.join("pip.conf")
+    } else {
+        home.join(".config/pip/pip.conf")
+    }
+}
+
+/// pip が読むほかの設定ファイル
+fn pip_other_confs(home: &Path) -> Vec<PathBuf> {
+    let mut v = vec![home.join(".pip/pip.conf"), home.join(".config/pip/pip.conf")];
+    if cfg!(target_os = "macos") {
+        v.push(home.join("Library/Application Support/pip/pip.conf"));
+    }
+    v
+}
+
+fn backup_path(p: &Path) -> PathBuf {
+    let mut s = p.as_os_str().to_owned();
+    s.push(".kanmon-guard.bak");
+    PathBuf::from(s)
+}
+
+/// 書き込み：同じ場所に一時ファイルを作ってから置き換える（権限は元のファイル、無ければ 0600）
+fn write_file(p: &Path, text: &str) -> Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let mode = std::fs::metadata(p).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o600);
+    let tmp = p.with_extension(format!("kanmon-tmp-{}", std::process::id()));
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&tmp)
+            .with_context(|| format!("{} を作れません", tmp.display()))?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+    }
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
+    std::fs::rename(&tmp, p).with_context(|| format!("{} を置き換えられません", p.display()))?;
+    Ok(())
+}
+
+/// 控えを取る（まだ無いときだけ。最初の状態を残す）
+fn backup_once(p: &Path) -> Result<()> {
+    let b = backup_path(p);
+    if p.exists() && !b.exists() {
+        std::fs::copy(p, &b).with_context(|| format!("控え {} を作れません", b.display()))?;
+    }
+    Ok(())
+}
+
+fn refuse_root() -> Result<()> {
+    if unsafe { libc::geteuid() } == 0 && std::env::var_os("SUDO_USER").is_some() {
+        bail!("自分の設定を書き換えるので、sudo なしで実行してください");
+    }
+    Ok(())
+}
+
+/// guard の状態を取る（127.0.0.1 へ HTTP）
+pub fn guard_status(port: u16) -> Result<serde_json::Value> {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut s = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2))
+        .with_context(|| format!("kanmon guard（127.0.0.1:{port}）につながりません"))?;
+    s.set_read_timeout(Some(Duration::from_secs(5)))?;
+    write!(s, "GET /_kanmon/status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")?;
+    let mut buf = vec![];
+    s.take(1 << 20).read_to_end(&mut buf)?;
+    let text = String::from_utf8_lossy(&buf);
+    let body = text.split_once("\r\n\r\n").map(|x| x.1).ok_or_else(|| anyhow!("応答が読めません"))?;
+    serde_json::from_str(body.trim()).context("状態を JSON として読めません")
+}
+
+/// プロジェクトや環境変数で別の取得先が指定されていないか
+fn overrides(cwd: &Path) -> Vec<String> {
+    let mut v = vec![];
+    for k in ["npm_config_registry", "NPM_CONFIG_REGISTRY", "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL"] {
+        if let Ok(x) = std::env::var(k) {
+            if !is_guard_url(&x) {
+                v.push(format!("環境変数 {k}={x} が guard を通らない取得先を指しています"));
+            }
+        }
+    }
+    let local = cwd.join(".npmrc");
+    if let Ok(t) = std::fs::read_to_string(&local) {
+        for (k, val) in t.lines().filter_map(kv) {
+            if (k == "registry" || k.ends_with(":registry")) && !is_guard_url(&val) {
+                v.push(format!("{} の {k}={val} は guard を通りません（上書きしていません）", local.display()));
+            }
+        }
+    }
+    v
+}
+
+pub fn run_setup(port: u16, npm: bool, pip: bool, dry_run: bool) -> Result<i32> {
+    refuse_root()?;
+    let h = home()?;
+    if npm {
+        let p = h.join(".npmrc");
+        let old = std::fs::read_to_string(&p).unwrap_or_default();
+        let new = set_npm_registry(&old, &npm_url(port));
+        report_change(&p, &old, &new, dry_run)?;
+    }
+    if pip {
+        let p = pip_conf(&h);
+        let old = std::fs::read_to_string(&p).unwrap_or_default();
+        let new = set_pip_index(&old, &pip_url(port));
+        report_change(&p, &old, &new, dry_run)?;
+        for o in pip_other_confs(&h).into_iter().filter(|o| *o != p) {
+            if let Ok(t) = std::fs::read_to_string(&o) {
+                if t.lines().filter_map(kv).any(|(k, v)| (k == "index-url" || k == "index_url") && !is_guard_url(&v)) {
+                    println!("注意：{} にも index-url があります（pip が先に読むことがあります）", o.display());
+                }
+            }
+        }
+    }
+    for w in overrides(&std::env::current_dir().unwrap_or_default()) {
+        println!("注意：{w}");
+    }
+    match guard_status(port) {
+        Ok(_) => println!("kanmon guard（127.0.0.1:{port}）は動いています"),
+        Err(e) => println!("注意：{e:#}。guard が動くまで npm・pip は取得できません"),
+    }
+    if !dry_run {
+        println!("迂回の見張り（G1・G2）を使うには、kanmond の設定の [guard] enabled = true にして再起動してください");
+        println!("uv は v0.5.10 では guard の対象外です（uv.lock に代理の URL が残るため）");
+    }
+    Ok(0)
+}
+
+fn report_change(p: &Path, old: &str, new: &str, dry_run: bool) -> Result<()> {
+    if old == new {
+        println!("{}：変更なし（すでに guard を向いています）", p.display());
+        return Ok(());
+    }
+    if dry_run {
+        println!("{}：書き換えます（--dry-run のため書いていません）\n{new}", p.display());
+        return Ok(());
+    }
+    backup_once(p)?;
+    write_file(p, new)?;
+    println!("{}：guard に向けました（控え {}）", p.display(), backup_path(p).display());
+    Ok(())
+}
+
+pub fn run_remove() -> Result<i32> {
+    refuse_root()?;
+    let h = home()?;
+    let targets: Vec<(PathBuf, &str)> = std::iter::once((h.join(".npmrc"), "registry"))
+        .chain(pip_other_confs(&h).into_iter().map(|p| (p, "index-url")))
+        .collect();
+    let mut changed = 0;
+    for (p, key) in targets {
+        let Ok(old) = std::fs::read_to_string(&p) else { continue };
+        let prev = std::fs::read_to_string(backup_path(&p)).ok().and_then(|b| previous_value(&b, key));
+        let new = if key == "registry" {
+            unset_npm_registry(&old, prev.as_deref())
+        } else {
+            unset_pip_index(&old, prev.as_deref())
+        };
+        if new != old {
+            write_file(&p, &new)?;
+            changed += 1;
+            println!(
+                "{}：guard の行を外しました{}",
+                p.display(),
+                prev.map(|v| format!("（前の値 {v} に戻しました）")).unwrap_or_default()
+            );
+        }
+    }
+    if changed == 0 {
+        println!("guard に向けた行はありませんでした");
+    }
+    println!("kanmond の [guard] enabled = true にしていれば、false に戻してください（G1・G2 が出ます）");
+    Ok(0)
+}
+
+pub fn run_status(port: u16) -> Result<i32> {
+    let h = home()?;
+    let mut code = 0;
+    match guard_status(port) {
+        Ok(v) => {
+            let mal = &v["mal"];
+            let gen = mal["generated"]
+                .as_i64()
+                .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+                .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+                .unwrap_or_else(|| "なし".into());
+            println!("kanmon guard {}（127.0.0.1:{port}）", v["version"].as_str().unwrap_or("?"));
+            println!("クールダウン：{} 日", v["cooldown_s"].as_i64().unwrap_or(0) as f64 / 86_400.0);
+            println!(
+                "悪性の一覧：{} 件（作成 {gen}）{}",
+                mal["count"].as_u64().map(|c| c.to_string()).unwrap_or_else(|| "読めていません".into()),
+                if mal["fresh"].as_bool() == Some(true) {
+                    ""
+                } else {
+                    "　※ 無い・古いので、すべて止めます"
+                }
+            );
+            if let Some(e) = mal["error"].as_str() {
+                println!("  エラー：{e}");
+            }
+            if let Some(u) = v["paused_until"].as_i64().and_then(|t| chrono::DateTime::from_timestamp(t, 0)) {
+                println!("一時的な素通し：{} まで", u.with_timezone(&chrono::Local).format("%H:%M"));
+            }
+            println!("通した {} 件・止めた {} 件（起動から）", v["served"], v["blocked"]);
+            if mal["fresh"].as_bool() != Some(true) {
+                code = 2;
+            }
+        }
+        Err(e) => {
+            println!("kanmon guard：{e:#}");
+            code = 2;
+        }
+    }
+    let npmrc = std::fs::read_to_string(h.join(".npmrc")).unwrap_or_default();
+    let npm_ok = npmrc.lines().filter_map(kv).any(|(k, v)| k == "registry" && is_guard_url(&v));
+    let pip_ok = std::fs::read_to_string(pip_conf(&h))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(kv)
+        .any(|(k, v)| (k == "index-url" || k == "index_url") && is_guard_url(&v));
+    println!("npm：{}", if npm_ok { "guard を通る" } else { "guard を通らない（kanmonctl guard setup）" });
+    println!("pip：{}", if pip_ok { "guard を通る" } else { "guard を通らない（kanmonctl guard setup）" });
+    for w in overrides(&std::env::current_dir().unwrap_or_default()) {
+        println!("注意：{w}");
+    }
+    Ok(code)
+}
+
+/// `15m`・`1h`・`90s`・`30`（分）を秒に
+pub fn parse_duration(s: &str) -> Result<i64> {
+    let s = s.trim();
+    let (num, mul) = match s.chars().last() {
+        Some('s') => (&s[..s.len() - 1], 1),
+        Some('m') => (&s[..s.len() - 1], 60),
+        Some('h') => (&s[..s.len() - 1], 3600),
+        _ => (s, 60),
+    };
+    let n: i64 = num.parse().map_err(|_| anyhow!("期間は 15m・1h・90s の形で指定してください"))?;
+    let secs = n * mul;
+    if secs <= 0 || secs > 3600 {
+        bail!("期間は 1 秒〜60 分にしてください");
+    }
+    Ok(secs)
+}
+
+pub fn run_pause(dur: &str, file: Option<&Path>) -> Result<i32> {
+    let secs = parse_duration(dur)?;
+    if unsafe { libc::geteuid() } != 0 {
+        bail!("素通しは root だけが決められます。sudo kanmonctl guard pause {dur} で実行してください");
+    }
+    let p = file.map(Path::to_path_buf).unwrap_or_else(default_pause_file);
+    let until = chrono::Utc::now().timestamp() + secs;
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = p.with_extension(format!("tmp-{}", std::process::id()));
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&tmp)?;
+        writeln!(f, "until={until}")?;
+    }
+    std::fs::rename(&tmp, &p)?;
+    let t =
+        chrono::DateTime::from_timestamp(until, 0).map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string());
+    println!(
+        "kanmon guard を {} まで素通しにしました（公開直後の版・確かめられないものも通します。悪性の一覧とハッシュは見続けます）",
+        t.unwrap_or_default()
+    );
+    println!("戻すとき：sudo kanmonctl guard resume");
+    Ok(0)
+}
+
+pub fn run_resume(file: Option<&Path>) -> Result<i32> {
+    if unsafe { libc::geteuid() } != 0 {
+        bail!("sudo kanmonctl guard resume で実行してください");
+    }
+    let p = file.map(Path::to_path_buf).unwrap_or_else(default_pause_file);
+    match std::fs::remove_file(&p) {
+        Ok(()) => println!("素通しを終えました"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => println!("素通しはしていません"),
+        Err(e) => return Err(e.into()),
+    }
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn npmrc_edit() {
+        let orig = "registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=T\n";
+        let set = set_npm_registry(orig, &npm_url(18873));
+        assert_eq!(set, "registry=http://127.0.0.1:18873/npm/\n//registry.npmjs.org/:_authToken=T\n");
+        assert_eq!(set_npm_registry(&set, &npm_url(18873)), set);
+        assert_eq!(set_npm_registry("", &npm_url(1)), "registry=http://127.0.0.1:1/npm/\n");
+        let prev = previous_value(orig, "registry");
+        assert_eq!(unset_npm_registry(&set, prev.as_deref()), orig);
+        assert_eq!(unset_npm_registry(&set, None), "//registry.npmjs.org/:_authToken=T\n");
+        assert_eq!(unset_npm_registry("registry=http://127.0.0.1:18873/npm/\n", None), "");
+    }
+
+    #[test]
+    fn pipconf_edit() {
+        let s = set_pip_index("", &pip_url(18873));
+        assert_eq!(s, "[global]\nindex-url = http://127.0.0.1:18873/pypi/simple/\n");
+        let orig =
+            "[install]\nno-cache-dir = true\n\n[global]\nindex-url = https://pypi.example.com/simple\ntimeout = 60\n";
+        let set = set_pip_index(orig, &pip_url(18873));
+        assert!(set.contains("[global]\nindex-url = http://127.0.0.1:18873/pypi/simple/\ntimeout = 60"));
+        assert!(set.contains("no-cache-dir = true"));
+        let prev = previous_value(orig, "index-url");
+        assert_eq!(unset_pip_index(&set, prev.as_deref()), orig);
+        assert_eq!(unset_pip_index(&s, None), "");
+        let only_install = set_pip_index("[install]\nx = 1\n", &pip_url(1));
+        assert!(only_install.ends_with("\n[global]\nindex-url = http://127.0.0.1:1/pypi/simple/\n"));
+    }
+
+    #[test]
+    fn durations_and_urls() {
+        assert_eq!(parse_duration("15m").unwrap(), 900);
+        assert_eq!(parse_duration("1h").unwrap(), 3600);
+        assert_eq!(parse_duration("30").unwrap(), 1800);
+        assert!(parse_duration("2h").is_err());
+        assert!(parse_duration("0m").is_err());
+        assert!(parse_duration("abc").is_err());
+        assert!(is_guard_url("http://127.0.0.1:18873/npm/"));
+        assert!(is_guard_url("http://localhost:18873/pypi/simple/"));
+        assert!(!is_guard_url("https://registry.npmjs.org/"));
+    }
+
+    #[test]
+    fn write_keeps_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("kc-guard-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join(".npmrc");
+        write_file(&p, "a\n").unwrap();
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        backup_once(&p).unwrap();
+        write_file(&p, "b\n").unwrap();
+        backup_once(&p).unwrap();
+        assert_eq!(std::fs::read_to_string(backup_path(&p)).unwrap(), "a\n");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

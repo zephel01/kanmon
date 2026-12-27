@@ -52,9 +52,39 @@ fi
 launchd_stop system com.kanmon.kanmond
 install -m 0755 target/release/kanmond $P/usr/local/sbin/kanmond
 install -m 0755 target/release/kanmonctl $P/usr/local/bin/kanmonctl
+install -m 0755 target/release/kanmon-guard $P/usr/local/sbin/kanmon-guard
 install -o root -g wheel -m 0644 detections/*.yaml "$B/etc/detections/"
 [ -f "$B/etc/kanmon.toml" ] || install -o root -g wheel -m 0644 packaging/kanmon.toml "$B/etc/kanmon.toml"
 [ -f "$B/etc/blocklist.txt" ] || install -o root -g wheel -m 0644 /dev/null "$B/etc/blocklist.txt"
 install -o root -g wheel -m 0644 packaging/com.kanmon.kanmond.plist $P/Library/LaunchDaemons/com.kanmon.kanmond.plist
 launchd_start system com.kanmon.kanmond $P/Library/LaunchDaemons/com.kanmon.kanmond.plist kanmond
+
+# ---- kanmon guard（npm・PyPI の代理、v0.5.10）。専用ユーザー _kanmonguard で動かす
+GU=_kanmonguard
+if [ -z "$P" ] && ! dscl . -read "/Users/$GU" >/dev/null 2>&1; then
+  # 400〜499 で、ユーザーとグループの両方に空いている番号を使う（システム用の範囲）
+  gid=""
+  for id in $(seq 420 499); do
+    if ! dscl . -list /Users UniqueID | awk '{print $2}' | grep -qx "$id" \
+       && ! dscl . -list /Groups PrimaryGroupID | awk '{print $2}' | grep -qx "$id"; then gid=$id; break; fi
+  done
+  [ -n "$gid" ] || { echo "_kanmonguard に使える番号がありません" >&2; exit 1; }
+  dscl . -create "/Groups/$GU" PrimaryGroupID "$gid"
+  dscl . -create "/Groups/$GU" RealName "kanmon guard"
+  dscl . -create "/Users/$GU" UniqueID "$gid"
+  dscl . -create "/Users/$GU" PrimaryGroupID "$gid"
+  dscl . -create "/Users/$GU" UserShell /usr/bin/false
+  dscl . -create "/Users/$GU" NFSHomeDirectory /var/empty
+  dscl . -create "/Users/$GU" RealName "kanmon guard"
+  dscl . -create "/Users/$GU" IsHidden 1
+  dscl . -create "/Users/$GU" Password '*'
+  echo "専用ユーザー $GU（$gid）を作りました"
+fi
+install -d -m 0700 "$P/Library/Caches/kanmon-guard"
+[ -f "$P/Library/Logs/kanmon/guard.log" ] || install -m 0644 /dev/null "$P/Library/Logs/kanmon/guard.log"
+if [ -z "$P" ]; then chown "$GU:$GU" "$P/Library/Caches/kanmon-guard" "$P/Library/Logs/kanmon/guard.log"; fi
+launchd_stop system com.kanmon.guard
+install -o root -g wheel -m 0644 packaging/com.kanmon.guard.plist $P/Library/LaunchDaemons/com.kanmon.guard.plist
+launchd_start system com.kanmon.guard $P/Library/LaunchDaemons/com.kanmon.guard.plist kanmon-guard
+echo "kanmon guard を起動しました（127.0.0.1:18873）。使うには：kanmonctl guard setup（sudo なしで）"
 echo "導入完了。確認: sudo tail -f $P/Library/Logs/kanmon/kanmond.log / sudo kanmonctl alerts --file $P/Library/Logs/kanmon/events.jsonl"

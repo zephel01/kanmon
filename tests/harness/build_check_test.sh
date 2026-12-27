@@ -16,7 +16,9 @@ ng() { if "$@" 2>/dev/null; then echo "FAIL（止まるはず）: $*"; fail=1; e
 fake kanmond 9.9.9
 ng check_build_version "$T"            # kanmonctl が無い
 fake kanmonctl 9.9.9
-ok check_build_version "$T"            # 両方とも同じ版
+ng check_build_version "$T"            # kanmon-guard が無い（v0.5.10）
+fake kanmon-guard 9.9.9
+ok check_build_version "$T"            # すべて同じ版
 fake kanmond 0.2.5
 ng check_build_version "$T"            # 古いバイナリ
 fake kanmond 9.9.9
