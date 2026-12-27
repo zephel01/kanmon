@@ -27,8 +27,26 @@ pub fn stale(db: &MalDb, now: i64) -> bool {
     now - db.generated > 7 * 86_400
 }
 
-/// `npm:名前@版` / `pypi:名前==版` を (エコシステム, 名前, 版) に分ける
+/// `npm:名前@版` / `pypi:名前==版` / `gem:名前@版` / `go:モジュール@版` / `cargo:名前@版` / `composer:vendor/name@版`
+/// を (エコシステム, 名前, 版) に分ける
 pub fn parse_target(s: &str) -> Result<(Eco, String, Option<String>)> {
+    for (prefix, eco) in
+        [("gem:", Eco::Rubygems), ("go:", Eco::Go), ("cargo:", Eco::Crates), ("composer:", Eco::Packagist)]
+    {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            let (name, ver) = match rest.rsplit_once('@') {
+                Some((n, v)) if !n.is_empty() => (n, Some(v)),
+                _ => (rest, None),
+            };
+            let ok = |x: &str| {
+                !x.is_empty() && x.len() <= 256 && x.chars().all(|c| c.is_ascii_alphanumeric() || "-_./~+".contains(c))
+            };
+            if !ok(name) || ver.is_some_and(|v| !ok(v)) {
+                anyhow::bail!("名前・版の形が正しくありません：{}", kanmon_core::inspect::excerpt_of(s));
+            }
+            return Ok((eco, name.to_string(), ver.map(str::to_string)));
+        }
+    }
     let (eco, name, ver) = kanmon_core::inspect::parse_spec(s)?;
     let eco = match eco {
         kanmon_core::inspect::Ecosystem::Npm => Eco::Npm,
@@ -96,7 +114,11 @@ mod tests {
         assert!(check_line(&db, "npm:evil@1.2.3").unwrap().unwrap().contains("MAL-1"));
         assert!(check_line(&db, "pypi:Bad_Pkg==1.0").unwrap().unwrap().contains("この版"));
         assert!(check_line(&db, "pypi:bad-pkg==1.1").unwrap().is_none());
-        assert!(check_line(&db, "cargo:x").is_err());
+        assert!(check_line(&db, "maven:x").is_err());
+        let db2 = MalDb::parse("KMAL1\t1\t2\ngo\tgithub.com/e/m\tMAL-G\tv=v1.0.0\ncrates\tevil-c\tMAL-C\t*\n").unwrap();
+        assert!(check_line(&db2, "go:github.com/e/m@v1.0.0").unwrap().unwrap().contains("MAL-G"));
+        assert!(check_line(&db2, "cargo:evil_c@0.1.0").unwrap().is_some());
+        assert!(check_line(&db2, "gem:x;rm@1").is_err());
         assert!(stale(&db, 8 * 86_400 + 1));
     }
 }

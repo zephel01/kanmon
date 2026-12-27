@@ -1,5 +1,8 @@
 # 毎日 OpenSSF Malicious Packages（OSV 形式、Apache-2.0）を取り、kanmon の build_mal.py で KMAL1 に縮めて、
-# minisign で署名し、Release「mal-data」の添付ファイル（mal.kmal.gz・.minisig・.sha256）を差し替える。
+# minisign で署名し、Release「mal-data」の添付ファイルを差し替える：
+# - mal.kmal.gz（npm・PyPI だけ。v0.5.13 以前の kanmon 用。知らないエコシステムの行があると一覧全体を拒むため）
+# - mal2.kmal.gz（npm・PyPI・RubyGems・Go・crates.io・Packagist。v0.5.14 以降の kanmon 用）
+# それぞれ .minisig・.sha256 を付ける。
 # 利用者の kanmond はこの Release から取り、署名を確かめてから使う。
 # 控えは zephel01/kanmon の tools/mal-data/mal-data.yml。
 #
@@ -33,20 +36,24 @@ jobs:
           path: kanmon
           persist-credentials: false
 
-      - name: OpenSSF Malicious Packages を取得（npm・PyPI だけ）
+      - name: OpenSSF Malicious Packages を取得（osv/malicious 全体。withdrawn は取らない）
         run: |
           set -euo pipefail
           git clone -q --depth 1 --filter=blob:none --sparse https://github.com/ossf/malicious-packages.git mp
-          git -C mp sparse-checkout set osv/malicious/npm osv/malicious/pypi
+          git -C mp sparse-checkout set osv/malicious
           git -C mp log -1 --format='元データ %H %cI'
+          ls mp/osv/malicious
 
       - name: KMAL1 に変換
         run: |
           set -euo pipefail
           python3 kanmon/tools/mal-data/build_mal.py --osv mp/osv --out mal.kmal.gz | tee build.log
+          python3 kanmon/tools/mal-data/build_mal.py --osv mp/osv --out mal2.kmal.gz --ecosystems all | tee build2.log
           # 途中で切れたデータを配らない（2026-12 時点で npm 約 22 万件・PyPI 約 1.2 万件）
           n=$(sed -n 's/.* lines \([0-9]*\) .*/\1/p' build.log)
           test "${n:-0}" -ge 150000
+          n2=$(sed -n 's/.* lines \([0-9]*\) .*/\1/p' build2.log)
+          test "${n2:-0}" -ge "$n"
 
       - name: 署名
         env:
@@ -68,9 +75,12 @@ jobs:
           printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/mal.key"
           newest=$(sed -n 's/.* newest \([0-9]*\) .*/\1/p' build.log)
           "$M" -S -s "$RUNNER_TEMP/mal.key" -m mal.kmal.gz -x mal.kmal.gz.minisig -t "kanmon mal-data KMAL1 newest=$newest"
+          newest2=$(sed -n 's/.* newest \([0-9]*\) .*/\1/p' build2.log)
+          "$M" -S -s "$RUNNER_TEMP/mal.key" -m mal2.kmal.gz -x mal2.kmal.gz.minisig -t "kanmon mal-data KMAL1 all newest=$newest2"
           rm -f "$RUNNER_TEMP/mal.key"
           # 配る前に、公開鍵で確かめる
           "$M" -V -P "$MINISIGN_PUBLIC_KEY" -m mal.kmal.gz -x mal.kmal.gz.minisig
+          "$M" -V -P "$MINISIGN_PUBLIC_KEY" -m mal2.kmal.gz -x mal2.kmal.gz.minisig
 
       - name: 変わっていれば Release を差し替える
         env:
@@ -78,18 +88,20 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          new=$(cut -d' ' -f1 mal.kmal.gz.sha256)
           if ! gh release view mal-data -R "$REPO" >/dev/null 2>&1; then
             gh release create mal-data -R "$REPO" --title "Malicious packages (KMAL1)" --latest=false \
-              --notes "kanmon 用の既知の悪性パッケージの一覧（npm・PyPI）。元データ: OpenSSF Malicious Packages（Apache-2.0）。毎日更新。minisign で署名。"
+              --notes "kanmon 用の既知の悪性パッケージの一覧（mal.kmal.gz は npm・PyPI、mal2.kmal.gz は RubyGems・Go・crates.io・Packagist も）。元データ: OpenSSF Malicious Packages（Apache-2.0）。毎日更新。minisign で署名。"
           fi
-          old=$(gh release download mal-data -R "$REPO" -p mal.kmal.gz.sha256 -O - 2>/dev/null | cut -d' ' -f1 || true)
-          if [ "$new" = "$old" ]; then
-            echo "変化なし（$new）"
-            exit 0
-          fi
-          # 本体 → 署名 → .sha256 の順に差し替える。途中で取った kanmond は署名か SHA-256 が合わず、前回分を使い続ける
-          gh release upload mal-data -R "$REPO" --clobber mal.kmal.gz
-          gh release upload mal-data -R "$REPO" --clobber mal.kmal.gz.minisig
-          gh release upload mal-data -R "$REPO" --clobber mal.kmal.gz.sha256
-          echo "更新 $old → $new"
+          for f in mal mal2; do
+            new=$(cut -d' ' -f1 "$f.kmal.gz.sha256")
+            old=$(gh release download mal-data -R "$REPO" -p "$f.kmal.gz.sha256" -O - 2>/dev/null | cut -d' ' -f1 || true)
+            if [ "$new" = "$old" ]; then
+              echo "$f：変化なし（$new）"
+              continue
+            fi
+            # 本体 → 署名 → .sha256 の順に差し替える。途中で取った kanmond は署名か SHA-256 が合わず、前回分を使い続ける
+            gh release upload mal-data -R "$REPO" --clobber "$f.kmal.gz"
+            gh release upload mal-data -R "$REPO" --clobber "$f.kmal.gz.minisig"
+            gh release upload mal-data -R "$REPO" --clobber "$f.kmal.gz.sha256"
+            echo "$f：更新 $old → $new"
+          done

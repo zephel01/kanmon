@@ -38,8 +38,12 @@ sudo kanmonctl lock list
 | `uv.lock` | PyPI | `[[package]]` の名前・版・`source`（registry・git・url・editable 等） |
 | `poetry.lock` | PyPI | `[[package]]` の名前・版・`source`（git・url・legacy 等） |
 | `requirements*.txt` | PyPI | `名前==版` の行だけ。範囲指定の行は「版を固定していない行」として数えるだけ。`名前 @ URL` は取得元として見る |
+| `Gemfile.lock`・`gems.locked` | RubyGems | `GEM`・`GIT`・`PATH` の節の `specs`（名前と版。`-x86_64-linux` 等のプラットフォームは外す）と `remote` |
+| `go.sum` | Go | モジュールパスと版（`/go.mod` だけの行は数えない）。パスは大文字小文字を区別する。取得元は記録されないので L2 は出ない |
+| `Cargo.lock` | crates.io | `[[package]]` の名前・版・`source`（`registry+`・`sparse+` はそのホスト、`git+` は git、無しは手元のパス） |
+| `composer.lock` | Packagist | `packages`・`packages-dev` の名前・版（先頭の `v` は外す）・`dist`（path は手元）・`source`（git） |
 
-Cargo.lock・Gemfile.lock・go.sum は、悪性の一覧が npm と PyPI だけなので対象外です。
+RubyGems・Go・crates.io・Packagist の照合には v0.5.14 以降の一覧（`mal2.kmal.gz`）が要ります。古い一覧（`mal.kmal.gz`、npm・PyPI だけ）のままなら、これらは取得元だけを見ます。`vendor` フォルダの下は見ません（Go・Composer の取り込み先）。
 
 ## 見るもの
 

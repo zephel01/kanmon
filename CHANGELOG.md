@@ -6,6 +6,17 @@
 
 ## [Unreleased]
 
+## [0.5.14] - 2026-12-28
+### 追加
+- 既知の悪性パッケージの一覧を、npm・PyPI に加えて RubyGems・Go・crates.io・Packagist にも広げた（[docs/mal-data.md](docs/mal-data.md)）
+  - 既定の取得先を `mal2.kmal.gz` に変更。取れないときは npm・PyPI だけの `mal.kmal.gz` を取る。設定ファイルに古い既定の URL が書いてあれば読み替える
+  - 一覧に知らないエコシステムの行があっても、一覧全体を拒まずにその行だけ飛ばす
+  - `kanmonctl mal check` が `gem:`・`go:`・`cargo:`・`composer:` を受ける
+- ロックファイルの照合が `Gemfile.lock`・`gems.locked`・`go.sum`・`Cargo.lock`・`composer.lock` を読む（[docs/lockfile.md](docs/lockfile.md)）。`vendor` フォルダの下は見ない
+
+### 変更
+- `tools/mal-data/build_mal.py` に `--ecosystems`（既定 `npm,pypi`、`all` で全部）を追加。`tools/mal-data/mal-data.yml` は `mal.kmal.gz` と `mal2.kmal.gz` の両方を作る
+
 ## [0.5.13] - 2026-12-27
 ### 追加
 - 試してから入れる：`kanmonctl try`（[docs/try.md](docs/try.md)）

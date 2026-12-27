@@ -191,7 +191,8 @@ impl Default for MalCfg {
     fn default() -> Self {
         Self {
             enabled: true,
-            url: "https://github.com/zephel01/kanmon-data/releases/download/mal-data/mal.kmal.gz".into(),
+            // v0.5.14：npm・PyPI に加えて RubyGems・Go・crates.io・Packagist を含む一覧。まだ無ければ mal.kmal.gz に戻る
+            url: "https://github.com/zephel01/kanmon-data/releases/download/mal-data/mal2.kmal.gz".into(),
             refresh_hours: 24,
             file: None,
             dir: None,
@@ -608,7 +609,11 @@ impl Config {
         match path {
             Some(p) => {
                 let t = std::fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?;
-                let c: Config = toml::from_str(&t).with_context(|| format!("parse {}", p.display()))?;
+                let mut c: Config = toml::from_str(&t).with_context(|| format!("parse {}", p.display()))?;
+                // v0.5.13 以前の既定の一覧（npm・PyPI だけ）を書いたままの設定は、全エコシステムの一覧へ移す
+                if c.mal.url == "https://github.com/zephel01/kanmon-data/releases/download/mal-data/mal.kmal.gz" {
+                    c.mal.url = MalCfg::default().url;
+                }
                 if c.dns.crosscheck && !c.dns.doh_url.starts_with("https://") {
                     anyhow::bail!("dns.doh_url は https:// で始めてください");
                 }

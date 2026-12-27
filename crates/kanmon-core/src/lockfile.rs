@@ -21,6 +21,32 @@ pub const MAX_ODD: usize = 20;
 const NPM_REGISTRIES: &[&str] = &["registry.npmjs.org", "registry.yarnpkg.com", "registry.npmjs.com"];
 /// PyPI の通常のホスト
 const PYPI_HOSTS: &[&str] = &["pypi.org", "files.pythonhosted.org", "pypi.python.org"];
+/// RubyGems の通常のホスト
+const GEM_HOSTS: &[&str] = &["rubygems.org", "index.rubygems.org"];
+/// crates.io の通常の索引（Cargo.lock の source の形）
+const CRATES_HOSTS: &[&str] = &["github.com", "index.crates.io", "crates.io"];
+/// Composer の配布ファイルの通常のホスト（Packagist の dist は多くが GitHub 等の zip）
+const COMPOSER_HOSTS: &[&str] = &[
+    "api.github.com",
+    "codeload.github.com",
+    "github.com",
+    "gitlab.com",
+    "bitbucket.org",
+    "repo.packagist.org",
+    "packagist.org",
+];
+
+/// エコシステムの通常のホスト
+fn default_hosts(eco: Eco) -> &'static [&'static str] {
+    match eco {
+        Eco::Npm => NPM_REGISTRIES,
+        Eco::Pypi => PYPI_HOSTS,
+        Eco::Rubygems => GEM_HOSTS,
+        Eco::Crates => CRATES_HOSTS,
+        Eco::Packagist => COMPOSER_HOSTS,
+        Eco::Go => &[],
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -31,6 +57,14 @@ pub enum Format {
     Uv,
     Poetry,
     Requirements,
+    /// Gemfile.lock（bundler、v0.5.14）
+    Gemfile,
+    /// go.sum（v0.5.14）
+    GoSum,
+    /// Cargo.lock（v0.5.14）
+    Cargo,
+    /// composer.lock（v0.5.14）
+    Composer,
 }
 
 impl Format {
@@ -42,12 +76,20 @@ impl Format {
             Format::Uv => "uv",
             Format::Poetry => "poetry",
             Format::Requirements => "requirements",
+            Format::Gemfile => "gemfile",
+            Format::GoSum => "gosum",
+            Format::Cargo => "cargo",
+            Format::Composer => "composer",
         }
     }
     pub fn eco(&self) -> Eco {
         match self {
             Format::Npm | Format::Pnpm | Format::Yarn => Eco::Npm,
-            _ => Eco::Pypi,
+            Format::Gemfile => Eco::Rubygems,
+            Format::GoSum => Eco::Go,
+            Format::Cargo => Eco::Crates,
+            Format::Composer => Eco::Packagist,
+            Format::Uv | Format::Poetry | Format::Requirements => Eco::Pypi,
         }
     }
 }
@@ -60,6 +102,10 @@ pub fn detect(file_name: &str) -> Option<Format> {
         "yarn.lock" => Some(Format::Yarn),
         "uv.lock" => Some(Format::Uv),
         "poetry.lock" => Some(Format::Poetry),
+        "Gemfile.lock" | "gems.locked" => Some(Format::Gemfile),
+        "go.sum" => Some(Format::GoSum),
+        "Cargo.lock" => Some(Format::Cargo),
+        "composer.lock" => Some(Format::Composer),
         n if n.starts_with("requirements") && n.ends_with(".txt") && n.len() <= 64 => Some(Format::Requirements),
         _ => None,
     }
@@ -471,6 +517,143 @@ fn parse_requirements(text: &str) -> (Vec<Pkg>, usize) {
     (out, unpinned)
 }
 
+// ---------------------------------------------------------------- Gemfile.lock（bundler）
+
+fn parse_gemfile(text: &str) -> Result<Vec<Pkg>> {
+    let mut out = vec![];
+    // 節（GEM・GIT・PATH）と、その remote
+    let mut section = "";
+    let mut remote = String::new();
+    let mut in_specs = false;
+    let mut seen_any = false;
+    for line in text.lines() {
+        if !line.starts_with(' ') {
+            section = line.trim();
+            remote.clear();
+            in_specs = false;
+            continue;
+        }
+        if !matches!(section, "GEM" | "GIT" | "PATH") {
+            continue;
+        }
+        if let Some(r) = line.strip_prefix("  remote: ") {
+            remote = r.trim().to_string();
+            continue;
+        }
+        if line == "  specs:" {
+            in_specs = true;
+            continue;
+        }
+        // 4 字下げが gem、6 字下げはその依存（読まない）
+        if in_specs && line.starts_with("    ") && !line.starts_with("     ") {
+            let t = line.trim();
+            let Some((name, rest)) = t.split_once(" (") else { continue };
+            let ver = rest.trim_end_matches(')');
+            // 版の後ろのプラットフォーム（1.15.0-x86_64-linux）を外す
+            let ver = ver.split('-').next().unwrap_or(ver);
+            let src = match section {
+                "GIT" => Source::Git(host_of(&remote).unwrap_or_else(|| "git".into())),
+                "PATH" => Source::Local,
+                _ => Source::Registry(host_of(&remote)),
+            };
+            push(&mut out, name, ver, src);
+            seen_any = true;
+        }
+    }
+    if !seen_any && !text.contains("GEM") {
+        bail!("GEM の節がありません");
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------- go.sum
+
+fn parse_gosum(text: &str) -> Result<Vec<Pkg>> {
+    let mut out = vec![];
+    let mut seen = std::collections::HashSet::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() != 3 || !f[2].starts_with("h1:") {
+            continue;
+        }
+        // `/go.mod` の行は go.mod だけのハッシュ（中身の取得ではない）
+        if f[1].ends_with("/go.mod") {
+            continue;
+        }
+        if seen.insert((f[0], f[1])) {
+            push(&mut out, f[0], f[1], Source::Registry(None));
+        }
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------- Cargo.lock
+
+fn parse_cargo(text: &str) -> Result<Vec<Pkg>> {
+    let v: toml::Value = toml::from_str(text).context("TOML として読めません")?;
+    let mut out = vec![];
+    for p in v.get("package").and_then(|p| p.as_array()).into_iter().flatten() {
+        let (Some(name), Some(ver)) =
+            (p.get("name").and_then(|x| x.as_str()), p.get("version").and_then(|x| x.as_str()))
+        else {
+            continue;
+        };
+        let src = match p.get("source").and_then(|x| x.as_str()) {
+            None => Source::Local,
+            Some(s) if s.starts_with("git+") => Source::Git(host_of(s).unwrap_or_else(|| "git".into())),
+            Some(s) if s.starts_with("registry+") || s.starts_with("sparse+") => {
+                let url = s.split_once('+').map(|(_, u)| u).unwrap_or(s);
+                Source::Registry(host_of(url))
+            }
+            Some(s) => Source::Url(host_of(s).unwrap_or_default()),
+        };
+        push(&mut out, name, ver, src);
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------- composer.lock
+
+fn parse_composer(text: &str) -> Result<Vec<Pkg>> {
+    let v: Value = serde_json::from_str(text).context("JSON として読めません")?;
+    let mut out = vec![];
+    for key in ["packages", "packages-dev"] {
+        for p in v.get(key).and_then(Value::as_array).into_iter().flatten() {
+            let (Some(name), Some(ver)) =
+                (p.get("name").and_then(Value::as_str), p.get("version").and_then(Value::as_str))
+            else {
+                continue;
+            };
+            let dist = p.get("dist");
+            let dtype = dist.and_then(|d| d.get("type")).and_then(Value::as_str).unwrap_or("");
+            let durl = dist.and_then(|d| d.get("url")).and_then(Value::as_str).unwrap_or("");
+            let stype = p.get("source").and_then(|d| d.get("type")).and_then(Value::as_str).unwrap_or("");
+            let surl = p.get("source").and_then(|d| d.get("url")).and_then(Value::as_str).unwrap_or("");
+            let src = if dtype == "path" {
+                Source::Local
+            } else if !durl.is_empty() {
+                let h = host_of(durl).unwrap_or_default();
+                if COMPOSER_HOSTS.contains(&h.as_str()) {
+                    Source::Registry(Some(h))
+                } else {
+                    Source::Url(h)
+                }
+            } else if stype == "git" {
+                Source::Git(host_of(surl).unwrap_or_else(|| "git".into()))
+            } else {
+                Source::Registry(None)
+            };
+            // 版の先頭の v を外す（Packagist の報告は v の無い形が多い）
+            let ver = ver.strip_prefix('v').filter(|x| x.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(ver);
+            push(&mut out, name, ver, src);
+        }
+    }
+    if v.get("packages").is_none() {
+        bail!("packages がありません");
+    }
+    Ok(out)
+}
+
 /// 形式に従って読む
 pub fn parse(format: Format, text: &str) -> Result<Parsed> {
     let mut unpinned = 0;
@@ -480,6 +663,10 @@ pub fn parse(format: Format, text: &str) -> Result<Parsed> {
         Format::Yarn => parse_yarn(text)?,
         Format::Uv => parse_uv(text)?,
         Format::Poetry => parse_poetry(text)?,
+        Format::Gemfile => parse_gemfile(text)?,
+        Format::GoSum => parse_gosum(text)?,
+        Format::Cargo => parse_cargo(text)?,
+        Format::Composer => parse_composer(text)?,
         Format::Requirements => {
             let (p, u) = parse_requirements(text);
             unpinned = u;
@@ -526,10 +713,7 @@ pub fn analyze(p: &Parsed, db: Option<&MalDb>, extra: &[String]) -> Findings {
     let eco = p.format.eco();
     let mut f =
         Findings { packages: p.packages.len(), unpinned: p.unpinned, local_proxy: p.local_urls, ..Default::default() };
-    let ok_host = |h: &str| {
-        let defaults: &[&str] = if eco == Eco::Npm { NPM_REGISTRIES } else { PYPI_HOSTS };
-        defaults.contains(&h) || extra.iter().any(|x| x.eq_ignore_ascii_case(h))
-    };
+    let ok_host = |h: &str| default_hosts(eco).contains(&h) || extra.iter().any(|x| x.eq_ignore_ascii_case(h));
     let mut seen = std::collections::HashSet::new();
     for pkg in &p.packages {
         if !seen.insert((pkg.name.to_ascii_lowercase(), pkg.version.clone())) {
@@ -603,6 +787,8 @@ pub fn skip_dir(name: &str) -> bool {
             | "site-packages"
             | ".Trash"
             | "Library"
+            // bundler・Composer・Go の取り込み先（依存の中のロックファイルは見ない）
+            | "vendor"
     )
 }
 
@@ -672,7 +858,11 @@ mod tests {
         assert_eq!(detect("package-lock.json"), Some(Format::Npm));
         assert_eq!(detect("requirements-dev.txt"), Some(Format::Requirements));
         assert_eq!(detect("package.json"), None);
-        assert_eq!(detect("Cargo.lock"), None);
+        assert_eq!(detect("Cargo.lock"), Some(Format::Cargo));
+        assert_eq!(detect("Gemfile.lock"), Some(Format::Gemfile));
+        assert_eq!(detect("go.sum"), Some(Format::GoSum));
+        assert_eq!(detect("composer.lock"), Some(Format::Composer));
+        assert_eq!(detect("go.mod"), None);
     }
 
     #[test]
@@ -788,6 +978,59 @@ mod tests {
         assert_eq!(f.packages, 3);
         assert_eq!(f.hits.len(), 1);
         assert_eq!(f.odd.len(), 1);
+    }
+
+    fn db2() -> MalDb {
+        MalDb::parse(
+            "KMAL1\t1\t4\nrubygems\tevil-gem\tMAL-R\tv=1.0.0\ngo\tgithub.com/evil/mod\tMAL-G\tv=v1.2.3\ncrates\tevil-crate\tMAL-C\t*\npackagist\tevil/pkg\tMAL-P\tv=2.0.0\n",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn gemfile_lock() {
+        let t = "GIT\n  remote: https://github.com/o/g.git\n  revision: abc\n  specs:\n    g (0.1.0)\n\nPATH\n  remote: .\n  specs:\n    app (0.1.0)\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    evil-gem (1.0.0)\n      rake (>= 10)\n    nokogiri (1.15.0-x86_64-linux)\n    rake (13.0.6)\n\nGEM\n  remote: https://gems.corp.example/\n  specs:\n    inhouse (2.0.0)\n\nPLATFORMS\n  x86_64-linux\n\nBUNDLED WITH\n   2.4.10\n";
+        let p = parse(Format::Gemfile, t).unwrap();
+        assert!(p.packages.iter().any(|x| x.name == "nokogiri" && x.version == "1.15.0"));
+        assert!(!p.packages.iter().any(|x| x.name == "rake" && x.version.starts_with(">=")), "依存の行は読まない");
+        let f = analyze(&p, Some(&db2()), &[]);
+        assert_eq!(f.hits.len(), 1);
+        assert_eq!(f.hits[0].id, "MAL-R");
+        let kinds: Vec<(&str, &str)> = f.odd.iter().map(|o| (o.kind.as_str(), o.host.as_str())).collect();
+        assert_eq!(kinds, vec![("git", "github.com"), ("registry", "gems.corp.example")]);
+    }
+
+    #[test]
+    fn go_sum() {
+        let t = "github.com/evil/mod v1.2.3 h1:abc=\ngithub.com/evil/mod v1.2.3/go.mod h1:def=\ngolang.org/x/text v0.3.0 h1:xyz=\nbroken line\n";
+        let p = parse(Format::GoSum, t).unwrap();
+        assert_eq!(p.packages.len(), 2);
+        let f = analyze(&p, Some(&db2()), &[]);
+        assert_eq!(f.hits.len(), 1);
+        assert!(f.odd.is_empty());
+    }
+
+    #[test]
+    fn cargo_lock() {
+        let t = "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"evil_crate\"\nversion = \"0.1.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\nsource = \"sparse+https://index.crates.io/\"\n\n[[package]]\nname = \"g\"\nversion = \"0.1.0\"\nsource = \"git+https://gitlab.com/o/g#abc\"\n\n[[package]]\nname = \"c\"\nversion = \"1.0.0\"\nsource = \"sparse+https://cargo.corp.example/index/\"\n";
+        let p = parse(Format::Cargo, t).unwrap();
+        let f = analyze(&p, Some(&db2()), &[]);
+        assert_eq!(f.hits.len(), 1, "evil_crate は evil-crate と同じ名前");
+        let kinds: Vec<&str> = f.odd.iter().map(|o| o.kind.as_str()).collect();
+        assert_eq!(kinds, vec!["git", "registry"]);
+    }
+
+    #[test]
+    fn composer_lock() {
+        let t = r#"{"packages":[{"name":"evil/pkg","version":"v2.0.0","dist":{"type":"zip","url":"https://api.github.com/repos/evil/pkg/zipball/abc"}},
+          {"name":"ok/pkg","version":"1.0.0","dist":{"type":"zip","url":"https://dl.example.net/ok.zip"}},
+          {"name":"local/pkg","version":"dev-main","dist":{"type":"path","url":"../local"}}],"packages-dev":[]}"#;
+        let p = parse(Format::Composer, t).unwrap();
+        let f = analyze(&p, Some(&db2()), &[]);
+        assert_eq!(f.hits.len(), 1, "先頭の v を外して照合する");
+        assert_eq!(f.odd.len(), 1);
+        assert_eq!(f.odd[0].host, "dl.example.net");
+        assert!(parse(Format::Composer, "{}").is_err());
     }
 
     #[test]
