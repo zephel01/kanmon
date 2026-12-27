@@ -362,7 +362,7 @@ pub struct KanmonInfo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own_viewer: bool,
     /// kanmon guard 自身（root だけが書ける決まった場所の kanmon-guard を、guard の専用ユーザーで動かしたもの）が
-    /// レジストリへ https でつないだ接続なら true。S2・S3 を付けない（v0.5.10）
+    /// レジストリへ https でつないだ接続か、127.0.0.1 の待ち受けなら true。S2・S3 を付けない（v0.5.10）
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own_guard: bool,
     /// 学習期間中か

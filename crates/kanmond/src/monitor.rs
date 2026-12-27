@@ -686,11 +686,16 @@ impl Monitor {
         }
         let dest_key = netclass::dest_key(None, remote_ip.as_ref());
         e.kanmon.dest_key = dest_key.clone();
-        // kanmon guard 自身の上流への接続（決まった場所の guard を専用ユーザーで動かし、443 へ）
-        e.kanmon.own_guard = kind == "connect"
+        // kanmon guard 自身（決まった場所の guard を専用ユーザーで動かしたもの）の、上流への接続（443）と、
+        // 127.0.0.1 の待ち受け（[guard] port）
+        let guard_net = match kind {
+            "connect" => s.remote.is_some_and(|r| r.port() == 443),
+            "listen" => s.local.ip().is_loopback() && s.local.port() == self.cfg.guard.port,
+            _ => false,
+        };
+        e.kanmon.own_guard = guard_net
             && self.guard_uid.is_some()
             && e.process.uid == self.guard_uid
-            && s.remote.is_some_and(|r| r.port() == 443)
             && e.process.executable.as_deref().is_some_and(crate::identity::is_own_guard_binary);
         match kind {
             "connect" => {
