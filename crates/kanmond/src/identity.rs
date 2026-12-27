@@ -173,12 +173,15 @@ pub fn judge_verify_failure(id: &mut Identity, path: &str, outs: &[(String, (i32
         .map(|(_, (_, d))| (classify_change(d), d.as_str()))
         .min_by_key(|(c, _)| *c as u8)
         .unwrap_or((ChangeClass::Code, ""));
-    id.status = match class {
-        ChangeClass::Data => "resources_modified",
-        ChangeClass::Config => "config_modified",
-        ChangeClass::Code => "invalid",
+    // ad-hoc 署名（実質未署名）は、検証の結果で軽い状態に替えない（S2 の点を逃がさない）。変わったファイルは記録する
+    if id.status != "adhoc" {
+        id.status = match class {
+            ChangeClass::Data => "resources_modified",
+            ChangeClass::Config => "config_modified",
+            ChangeClass::Code => "invalid",
+        }
+        .into();
     }
-    .into();
     id.changed_files = changed_files(d, bundle_root(path).as_deref());
     id.changes_digest = changes_digest(&id.changed_files);
     id.verify_log = Some(
@@ -352,8 +355,12 @@ fn platform_identity(_path: &str) -> Identity {
 
 #[derive(Default)]
 pub struct IdCache {
-    map: HashMap<(u64, u64, i64, u64), Identity>,
+    /// 値は（識別、調べた時刻）
+    map: HashMap<(u64, u64, i64, u64), (Identity, i64)>,
 }
+
+/// 署名の検証に失敗したものは、実行ファイルが同じでもバンドルの中が変わりうるので、この秒数で調べ直す
+const RECHECK_FAILED_S: i64 = 600;
 
 impl IdCache {
     /// `read_path`：ハッシュ計算に使うパス（Linux は /proc/<pid>/exe で削除済みでも読める）
@@ -365,10 +372,14 @@ impl IdCache {
         };
         let key = (md.dev(), md.ino(), md.mtime(), md.size());
         let now = chrono::Utc::now().timestamp();
-        if let Some(id) = self.map.get(&key) {
-            let mut id = id.clone();
-            id.file_age_s = Some(now - md.mtime());
-            return id;
+        if let Some((id, at)) = self.map.get(&key) {
+            let failed = id.changes_digest.is_some()
+                || matches!(id.status.as_str(), "invalid" | "resources_modified" | "config_modified");
+            if !(failed && now - at >= RECHECK_FAILED_S) {
+                let mut id = id.clone();
+                id.file_age_s = Some(now - md.mtime());
+                return id;
+            }
         }
         let mut id = if deleted {
             Identity { status: "unmanaged".into(), ..Default::default() }
@@ -380,7 +391,7 @@ impl IdCache {
         if self.map.len() > 20_000 {
             self.map.clear();
         }
-        self.map.insert(key, id.clone());
+        self.map.insert(key, (id.clone(), now));
         id
     }
 }
@@ -619,6 +630,12 @@ file modified: /Applications/X.app/Contents/Resources/ja.lproj/Localizable.strin
         );
         assert_eq!(id3.status, "invalid");
         assert_eq!(id3.changed_files.len(), 3);
+
+        // ad-hoc 署名は、データだけの変更でも adhoc のまま（変わったファイルは記録する）
+        let mut id4 = Identity { status: "adhoc".into(), ..Default::default() };
+        judge_verify_failure(&mut id4, exe, &[(exe.to_string(), (1, atok.to_string()))]);
+        assert_eq!(id4.status, "adhoc");
+        assert_eq!(id4.changed_files.len(), 2);
     }
 
     #[test]
