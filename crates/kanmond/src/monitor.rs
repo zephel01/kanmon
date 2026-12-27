@@ -36,6 +36,8 @@ pub struct Monitor {
     collector: Collector,
     procs: ProcCache,
     ids: IdCache,
+    /// 署名の検証の失敗の理由を kanmond.log に残したプロセス（20 件まで）
+    sig_logged: std::collections::HashSet<String>,
     store: Store,
     jsonl: JsonlWriter,
     dets: DetectionSet,
@@ -302,6 +304,7 @@ impl Monitor {
             collector: Collector::new()?,
             procs: ProcCache::default(),
             ids: IdCache::default(),
+            sig_logged: Default::default(),
             store,
             jsonl,
             dets,
@@ -1139,6 +1142,21 @@ impl Monitor {
                 },
                 now_s,
             )?;
+            // 署名の検証に失敗した理由を kanmond.log に残す（同じ実行ファイルは 1 回、全体で 20 回まで）
+            if let Some(log) = id.verify_log.as_deref() {
+                if self.sig_logged.len() < 20 && self.sig_logged.insert(proc_key.clone()) {
+                    crate::logln!("署名の検証に失敗：{}：{log}", exe.as_deref().unwrap_or("?"));
+                }
+            }
+            // 署名の後に変わったファイルの組を、このプロセスのベースラインに記録する。
+            // 前に別の組を見ていて、今回の組が初めてなら「変わったファイルが前回と違う」
+            let sig_changes_new = match id.changes_digest.as_deref() {
+                Some(d) => {
+                    let fresh = self.store.baseline_touch(&proc_key, d, "sigchange", now_s)?;
+                    fresh && self.store.baseline_stats(&proc_key, "sigchange")?.known > 1
+                }
+                None => false,
+            };
             let chain = self.procs.parent_chain(p.ppid, 6);
             let ancestors: Vec<ev::Ancestor> = chain
                 .iter()
@@ -1162,6 +1180,9 @@ impl Monitor {
                     team_id: id.team_id.clone(),
                     signing_id: id.signing_id.clone(),
                     package: id.package.clone(),
+                    changed_files: id.changed_files.clone(),
+                    changes_digest: id.changes_digest.clone(),
+                    changes_new: sig_changes_new,
                 }),
                 parent: chain.first().map(|(ppid, exe, _)| ev::Parent {
                     pid: *ppid,

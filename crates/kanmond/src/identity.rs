@@ -15,6 +15,12 @@ pub struct Identity {
     pub package: Option<String>,
     pub sha256: Option<String>,
     pub file_age_s: Option<i64>,
+    /// 署名の検証に失敗したとき、署名の後に変わったファイル（バンドルからの相対パス）
+    pub changed_files: Vec<kanmon_core::event::ChangedFile>,
+    /// changed_files の組の指紋
+    pub changes_digest: Option<String>,
+    /// 検証に失敗したときの codesign の終了コードと出力（kanmond.log に残す。イベントには入れない）
+    pub verify_log: Option<String>,
 }
 
 const MAX_HASH_BYTES: u64 = 512 * 1024 * 1024;
@@ -104,14 +110,22 @@ fn platform_identity(path: &str) -> Identity {
         };
         // --strict だけ失敗するもの（バンドル構造の細かい差）は改ざんとはみなさない
         if !verify(true) && !verify(false) {
-            // 失敗の理由が「コード以外のファイル（言語ごとの文字列・画像等）の書き換え」だけなら、
-            // コードは改ざんされていない。アプリが自分の設定を書き換える例がある（v0.5.5）
-            let detail = Command::new("/usr/bin/codesign")
-                .args(["--verify", "--verbose=2", path])
-                .output()
-                .map(|o| String::from_utf8_lossy(&o.stderr).into_owned())
-                .unwrap_or_default();
-            id.status = if resources_only_change(&detail) { "resources_modified" } else { "invalid" }.into();
+            // 失敗の理由を、実行ファイルのパスと、その .app のパスの両方で取る。
+            // 変わったのがコード以外のファイルだけなら、コードは改ざんされていない（v0.5.5）。
+            // 設定のファイル（plist・json 等）はアプリの動きを変えうるので、画像・文字列より重く扱う
+            let detail = |p: &str| {
+                Command::new("/usr/bin/codesign")
+                    .args(["--verify", "--verbose=2", p])
+                    .output()
+                    .map(|o| (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stderr).into_owned()))
+                    .unwrap_or((-1, String::new()))
+            };
+            let mut outs = vec![(path.to_string(), detail(path))];
+            if let Some(app) = app_bundle_of(path) {
+                let d = detail(&app);
+                outs.push((app, d));
+            }
+            judge_verify_failure(&mut id, path, &outs);
         }
     }
     id
@@ -149,28 +163,149 @@ const DATA_EXTS: &[&str] = &[
     "aiff",
 ];
 
-/// `codesign --verify --verbose=2` の失敗の出力が、`Contents/Resources/` の下のデータのファイルの
-/// 変更・追加・欠落だけか。コード（実行ファイル・ライブラリ・スクリプト等）が 1 つでもあれば偽
+/// 検証に失敗したときの codesign の出力（パスごとの終了コードと出力）から、署名の状態・変わったファイル・
+/// ログの行を決める（純関数。Linux でもテストする）
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn resources_only_change(stderr: &str) -> bool {
-    if !stderr.contains("a sealed resource is missing or invalid") {
-        return false;
+pub fn judge_verify_failure(id: &mut Identity, path: &str, outs: &[(String, (i32, String))]) {
+    // どちらかでコード以外だけと分かれば、その方を採る（.app はバンドル全体を確かめる）
+    let (class, d) = outs
+        .iter()
+        .map(|(_, (_, d))| (classify_change(d), d.as_str()))
+        .min_by_key(|(c, _)| *c as u8)
+        .unwrap_or((ChangeClass::Code, ""));
+    id.status = match class {
+        ChangeClass::Data => "resources_modified",
+        ChangeClass::Config => "config_modified",
+        ChangeClass::Code => "invalid",
     }
-    let files: Vec<&str> = stderr
+    .into();
+    id.changed_files = changed_files(d, bundle_root(path).as_deref());
+    id.changes_digest = changes_digest(&id.changed_files);
+    id.verify_log = Some(
+        outs.iter()
+            .map(|(p, (rc, d))| format!("codesign --verify {p} → 終了コード {rc}：{}", d.trim().replace('\n', " / ")))
+            .collect::<Vec<_>>()
+            .join(" ｜ ")
+            .chars()
+            .take(2000)
+            .collect(),
+    );
+}
+
+/// アプリの動きを変えうる「設定」のデータ（実行はされないが読み込まれて動きが変わる）
+const CONFIG_EXTS: &[&str] = &["plist", "json", "xml"];
+
+/// 署名の後の変更の重さ。小さいほど軽い
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeClass {
+    /// 画像・文字列等のデータだけ
+    Data = 0,
+    /// 設定のデータ（plist・json・xml）を含むが、コードは含まない
+    Config = 1,
+    /// コードを含む、または理由が読めない
+    Code = 2,
+}
+
+/// `file modified: ` 等の行から（種類, 絶対パス）を取り出す
+fn change_lines(stderr: &str) -> Vec<(&'static str, &str)> {
+    stderr
         .lines()
         .filter_map(|l| {
             let l = l.trim();
-            ["file modified: ", "file added: ", "file missing: "].iter().find_map(|p| l.strip_prefix(p))
+            [("modified", "file modified: "), ("added", "file added: "), ("missing", "file missing: ")]
+                .iter()
+                .find_map(|(k, p)| l.strip_prefix(p).map(|f| (*k, f)))
+        })
+        .collect()
+}
+
+/// `codesign --verify --verbose=2` の失敗の出力から、変更の重さを決める。
+/// `Contents/Resources/` の下の、実行されないデータのファイルの変更・追加・欠落だけなら Data か Config
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn classify_change(stderr: &str) -> ChangeClass {
+    if !stderr.contains("a sealed resource is missing or invalid") {
+        return ChangeClass::Code;
+    }
+    let files = change_lines(stderr);
+    if files.is_empty() {
+        return ChangeClass::Code;
+    }
+    let mut config = false;
+    for (_, f) in &files {
+        let ext = f.rsplit_once('.').map(|x| x.1.to_ascii_lowercase()).unwrap_or_default();
+        let data = f.contains(".app/Contents/Resources/")
+            && DATA_EXTS.contains(&ext.as_str())
+            && !f.contains(".framework/")
+            && !f.contains(".bundle/");
+        if !data {
+            return ChangeClass::Code;
+        }
+        config |= CONFIG_EXTS.contains(&ext.as_str());
+    }
+    if config {
+        ChangeClass::Config
+    } else {
+        ChangeClass::Data
+    }
+}
+
+/// 互換：コード以外だけの変更か（Data・Config）
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn resources_only_change(stderr: &str) -> bool {
+    classify_change(stderr) != ChangeClass::Code
+}
+
+/// `/X.app/Contents/MacOS/X` → `/X.app`（アプリの実行ファイルでなければ None）
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn app_bundle_of(path: &str) -> Option<String> {
+    let i = path.find(".app/Contents/MacOS/")?;
+    Some(path[..i + 4].to_string())
+}
+
+/// 変わったファイルのパスを相対にする基準（`/X.app/`）
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn bundle_root(path: &str) -> Option<String> {
+    app_bundle_of(path).map(|a| format!("{a}/"))
+}
+
+const MAX_CHANGED: usize = 50;
+const MAX_CHANGED_HASH_BYTES: u64 = 16 * 1024 * 1024;
+
+/// 変わったファイルの一覧（最大 50 件）。追加・変更は SHA-256 も取る（16MiB まで）
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn changed_files(stderr: &str, root: Option<&str>) -> Vec<kanmon_core::event::ChangedFile> {
+    let mut v: Vec<_> = change_lines(stderr)
+        .into_iter()
+        .take(MAX_CHANGED)
+        .map(|(k, f)| {
+            let sha256 = (k != "missing")
+                .then(|| std::fs::metadata(f).ok().filter(|m| m.is_file() && m.len() <= MAX_CHANGED_HASH_BYTES))
+                .flatten()
+                .and_then(|_| sha256_file(f));
+            let rel = root.and_then(|r| f.strip_prefix(r)).unwrap_or(f);
+            kanmon_core::event::ChangedFile { path: rel.to_string(), change: k.to_string(), sha256 }
         })
         .collect();
-    !files.is_empty()
-        && files.iter().all(|f| {
-            let ext = f.rsplit_once('.').map(|x| x.1.to_ascii_lowercase()).unwrap_or_default();
-            f.contains(".app/Contents/Resources/")
-                && DATA_EXTS.contains(&ext.as_str())
-                && !f.contains(".framework/")
-                && !f.contains(".bundle/")
-        })
+    v.sort_by(|a, b| a.path.cmp(&b.path));
+    v
+}
+
+/// 変わったファイルの組の指紋。空なら None
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn changes_digest(files: &[kanmon_core::event::ChangedFile]) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let mut h = Sha256::new();
+    for f in files {
+        h.update(f.path.as_bytes());
+        h.update(b"\t");
+        h.update(f.change.as_bytes());
+        h.update(b"\t");
+        h.update(f.sha256.as_deref().unwrap_or("-").as_bytes());
+        h.update(b"\n");
+    }
+    Some(hex::encode(h.finalize()))
 }
 
 /// macOS が封印・検証している読み取り専用の領域（Signed System Volume・Cryptex）
@@ -423,6 +558,67 @@ file modified: /Applications/X.app/Contents/Resources/en.lproj/InfoPlist.strings
         }
         assert!(!resources_only_change("/Applications/X.app: code object is not signed at all"));
         assert!(!resources_only_change("/Applications/X.app: a sealed resource is missing or invalid\n"));
+    }
+
+    #[test]
+    fn classify_and_judge() {
+        // 実機（ATOK）：ヘルプの中に画像が後から足された。実行ファイルのパスで検証した出力
+        let atok = "/Library/Input Methods/ATOK36.app/Contents/MacOS/ATOK36: a sealed resource is missing or invalid
+file added: /Library/Input Methods/ATOK36.app/Contents/Resources/ATOK.help/Contents/Resources/Japanese.lproj/gfx/m_sync_update.gif
+file added: /Library/Input Methods/ATOK36.app/Contents/Resources/ATOK.help/Contents/Resources/Japanese.lproj/gfx/m_sync_normal.gif
+";
+        assert_eq!(classify_change(atok), ChangeClass::Data);
+        let cfg = "/Applications/X.app: a sealed resource is missing or invalid
+file modified: /Applications/X.app/Contents/Resources/settings.json
+file modified: /Applications/X.app/Contents/Resources/ja.lproj/Localizable.strings
+";
+        assert_eq!(classify_change(cfg), ChangeClass::Config);
+        assert_eq!(
+            classify_change("/Applications/X.app: invalid signature (code or signature have been modified)"),
+            ChangeClass::Code
+        );
+
+        let exe = "/Library/Input Methods/ATOK36.app/Contents/MacOS/ATOK36";
+        assert_eq!(app_bundle_of(exe).as_deref(), Some("/Library/Input Methods/ATOK36.app"));
+        assert_eq!(app_bundle_of("/usr/local/bin/x"), None);
+
+        // 実行ファイルのパスの出力が読めなくても、.app の出力でデータだけと分かればそちらを採る
+        let mut id = Identity::default();
+        let outs = vec![
+            (exe.to_string(), (1, "something unexpected".to_string())),
+            ("/Library/Input Methods/ATOK36.app".to_string(), (1, atok.to_string())),
+        ];
+        judge_verify_failure(&mut id, exe, &outs);
+        assert_eq!(id.status, "resources_modified");
+        assert_eq!(id.changed_files.len(), 2);
+        assert_eq!(
+            id.changed_files[0].path,
+            "Contents/Resources/ATOK.help/Contents/Resources/Japanese.lproj/gfx/m_sync_normal.gif"
+        );
+        assert_eq!(id.changed_files[0].change, "added");
+        let d1 = id.changes_digest.clone().unwrap();
+        let log = id.verify_log.clone().unwrap();
+        assert!(log.contains("終了コード 1") && log.contains("m_sync_update.gif") && !log.contains('\n'));
+
+        // 同じ組なら指紋は同じ、1 件増えれば変わる
+        let mut id2 = Identity::default();
+        judge_verify_failure(&mut id2, exe, &[(exe.to_string(), (1, atok.to_string()))]);
+        assert_eq!(id2.changes_digest.as_deref(), Some(d1.as_str()));
+        let more = format!("{atok}file added: /Library/Input Methods/ATOK36.app/Contents/Resources/x.plist\n");
+        judge_verify_failure(&mut id2, exe, &[(exe.to_string(), (1, more))]);
+        assert_eq!(id2.status, "config_modified");
+        assert_ne!(id2.changes_digest.as_deref(), Some(d1.as_str()));
+
+        // コードが混ざれば invalid（.app の側も同じなら）
+        let code = format!("{atok}file modified: /Library/Input Methods/ATOK36.app/Contents/MacOS/ATOK36\n");
+        let mut id3 = Identity::default();
+        judge_verify_failure(
+            &mut id3,
+            exe,
+            &[(exe.to_string(), (1, code.clone())), ("/Library/Input Methods/ATOK36.app".into(), (1, code))],
+        );
+        assert_eq!(id3.status, "invalid");
+        assert_eq!(id3.changed_files.len(), 3);
     }
 
     #[test]

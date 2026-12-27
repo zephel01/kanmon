@@ -56,7 +56,10 @@ detections:
 |---|---|
 | `network.kind` / `direction` / `transport` / `scope` | 種別（connect / accept / listen / raw_socket / beacon_report / dns_integrity / bytes_report / persistence / inspect / package / guard / model / lockfile）、方向、tcp / udp / raw / packet / dns、loopback / lan / internet / all |
 | `process.executable` / `name` / `args` / `user` / `uid` | 実行ファイル、引数、ユーザー |
-| `process.code_signature.status` | apple / app_store / developer_id / signed_other / invalid / resources_modified（検証に失敗したが、変わったのはアプリの中のコード以外のファイルだけ。v0.5.5）/ adhoc / unsigned / package / unmanaged / unknown |
+| `process.code_signature.status` | apple / app_store / developer_id / signed_other / invalid / resources_modified（検証に失敗したが、変わったのはアプリの中のコード以外のファイルだけ。v0.5.5）/ config_modified（同じくコード以外だが、設定のデータ plist・json・xml を含む。v0.5.15）/ adhoc / unsigned / package / unmanaged / unknown |
+| `process.code_signature.changed_files` | 検証に失敗したとき、署名の後に変わったファイル（`path` は .app からの相対パス、`change` は added / modified / missing、`sha256`）。最大 50 件。macOS（v0.5.15） |
+| `process.code_signature.changes_digest` | changed_files の組の指紋（SHA-256）（v0.5.15） |
+| `process.code_signature.changes_new` | 変わったファイルの組が、同じ実行ファイルで前に見た組と違う（v0.5.15） |
 | `process.code_signature.team_id` / `signing_id` / `package` | 署名者、パッケージ名 |
 | `process.hash.sha256` / `proc_key` | ハッシュ、安定識別キー |
 | `process.start` / `process.parent.start` | 開始時刻（RFC 3339）。pid の使い回しを見分ける（v0.5.7） |
@@ -108,6 +111,8 @@ detections:
 | S1 | 脅威インテル（既知の悪性 IP・ドメイン）に一致 | +100 |
 | S2 / S2b | 未署名・ad-hoc・パッケージ管理外 / 署名の検証に失敗 | +20 / +40 |
 | S2r | 署名の検証に失敗したが、変わったのはコード以外のファイル（言語ごとの文字列・画像等）だけ | +10 |
+| S2c | S2r と同じくコードは変わっていないが、変わったファイルに設定のデータ（plist・json・xml）が含まれる | +20 |
+| S2n | 署名の後に変わったファイルの組（パス・種類・SHA-256）が、同じ実行ファイルで前に見た組と違う | +15 |
 | S3 | 実行ファイルが 24 時間以内に作成・更新された | +15 |
 | S4 | 一時フォルダ・ダウンロード等から実行 | +25 |
 | S5 | 削除済み・memfd・隠しファイル | +35 |

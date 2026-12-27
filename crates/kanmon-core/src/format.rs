@@ -20,6 +20,7 @@ fn sig_label(status: &str) -> &str {
         "signed_other" => "その他の署名",
         "invalid" => "署名の検証に失敗",
         "resources_modified" => "署名の検証に失敗（コード以外のファイルだけが変更）",
+        "config_modified" => "署名の検証に失敗（コード以外だが、設定のファイルが変更）",
         "adhoc" => "ad-hoc 署名（実質未署名）",
         "unsigned" => "未署名",
         "package" => "公式パッケージ",
@@ -515,6 +516,26 @@ pub fn alert_text(v: &Value) -> (String, String) {
             l.push_str(&format!("  パッケージ {p}"));
         }
         lines.push(l);
+        // 署名の後に変わったファイル（最大 3 件と残りの件数）
+        if let Some(files) = get_path(v, "process.code_signature.changed_files").and_then(|x| x.as_array()) {
+            let names = |f: &Value| {
+                let c = match f.get("change").and_then(|x| x.as_str()) {
+                    Some("added") => "追加",
+                    Some("missing") => "欠落",
+                    _ => "変更",
+                };
+                format!("{c} {}", f.get("path").and_then(|x| x.as_str()).unwrap_or("?"))
+            };
+            for f in files.iter().take(3) {
+                lines.push(format!("    {}", names(f)));
+            }
+            if files.len() > 3 {
+                lines.push(format!("    ほか {} 件", files.len() - 3));
+            }
+            if get_path(v, "process.code_signature.changes_new").and_then(|x| x.as_bool()) == Some(true) {
+                lines.push("    （変わったファイルが前回と違う）".into());
+            }
+        }
     }
     if let Some(sc) = s(v, "process.script") {
         lines.push(format!("  スクリプト: {sc}"));
