@@ -756,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "kanmon-core"
-version = "0.5.10"
+version = "0.5.11"
 dependencies = [
  "anyhow",
  "base64",
@@ -778,7 +778,7 @@ dependencies = [
 
 [[package]]
 name = "kanmon-guard"
-version = "0.5.10"
+version = "0.5.11"
 dependencies = [
  "anyhow",
  "base64",
@@ -794,7 +794,7 @@ dependencies = [
 
 [[package]]
 name = "kanmon-net"
-version = "0.5.10"
+version = "0.5.11"
 dependencies = [
  "anyhow",
  "rustls",
@@ -805,7 +805,7 @@ dependencies = [
 
 [[package]]
 name = "kanmonctl"
-version = "0.5.10"
+version = "0.5.11"
 dependencies = [
  "anyhow",
  "base64",
@@ -825,7 +825,7 @@ dependencies = [
 
 [[package]]
 name = "kanmond"
-version = "0.5.10"
+version = "0.5.11"
 dependencies = [
  "anyhow",
  "chrono",

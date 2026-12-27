@@ -41,6 +41,7 @@ kanmon は端末から出入りする通信を 1 本ずつ調べて、次の 2 �
 - 🛰️ **宛先の回線の種類**：宛先の AS を手元のデータで引き、クラウド・CDN・住宅用回線を見分けます。ブラウザ以外が住宅用回線（踏み台にされた PC など）へ直接つなぐ、名前を引かずに IP へ直結する、いつもと違う AS へつなぐ、といった形に点数を付けます。国は記録するだけで判定には使いません。データは週 1 回、[kanmon-data](https://github.com/zephel01/kanmon-data) から取ります（元データは iptoasn.com）
 - ☠️ **既知の悪性パッケージとの照合**：OpenSSF Malicious Packages（npm・PyPI）の一覧を毎日 kanmon-data から取り、署名を確かめて手元に置きます。`kanmonctl inspect` は一覧に載る版を取得もダウンロードもせずに critical にし、`kanmonctl mal check` で照合だけもできます。パッケージの名前を外に送りません
 - 🚧 **入れる前に止める（kanmon guard）**：手元で動くレジストリの代理（127.0.0.1 だけ）に npm・pip を向けると、既知の悪性パッケージと公開直後（既定 3 日）の版を、入れる前に止めます。確かめられないときも止めます。TLS は開かず、独自の証明書もシステム拡張も入れません。判定は手元で行い、誰が頼んだか（Claude Code・Codex の配下の npm 等）まで記録します。guard を通らずにレジストリへ直接つないだら知らせます
+- 🧠 **ローカル LLM のモデルの検査**：Hugging Face のキャッシュ・Ollama・LM Studio に新しいモデルが増えたら、ファイルの持ち主のユーザーで [hf-model-audit](https://github.com/zephel01/hf-model-audit) に調べさせ、末尾に隠された実行ファイルやテンプレートに仕込まれた指示を知らせます。危険なモデルがある間は、モデルの実行環境やエージェントの配下の通信の点数を上げます
 - 🔬 **パッケージの更新の検査**：`kanmonctl inspect pypi:名前==版` で、前の版からの差分に盗む処理によく出る形（`.pth`・導入時のスクリプト・環境変数の収集・認証ファイル・隠した URL・ブロックチェーンの RPC 等）がないかを調べます。コードは実行も展開もしません
 - 📦 **送信量の検知**：送った量を、開いているファイル（`.env`・`.git` の中身・GGUF 等）と宛先と合わせて判定します。モデルのアップロードのような正当な大量送信と、持ち出しを分けます
 - 🛡️ **脅威インテル**：Feodo Tracker・Spamhaus DROP・ローカルの拒否リストと照合します
@@ -137,6 +138,8 @@ flowchart LR
   PM["npm・pip"] --> GD["kanmon guard<br/>レジストリの代理<br/>127.0.0.1 だけ・専用ユーザー"]
   MS --> GD
   GD -- "判定と送信元ポート" --> F
+  MD[("モデルの置き場<br/>HF・Ollama・LM Studio")] -. "名前・大きさだけ" .-> F
+  F -- "持ち主のユーザーで" --> HA["hf-model-audit<br/>（別のツール）"]
   D --> IN
   M --> WB
 ```
@@ -190,6 +193,14 @@ kanmonctl guard remove           # 前の値に戻す
 ```
 guard はパッケージ情報から止める版を消し、`latest` を残った版に付け替えます。ロックファイルで版が固定されていても、tarball・配布ファイルを渡す前にもう一度判定し、レジストリの記録したハッシュと照合します。ロックファイルの取得先は `registry.npmjs.org` のまま残ります。止めたもの（G3・G3m）、悪性の版を外したもの（G5）、素通し（G4）は通知と履歴に出ます。kanmond の設定で `[guard] enabled = true` にすると、guard を通らずにレジストリへ直接つないだとき（G1）と、取得先の設定が変わったとき（G2）も知らせます。uv は v0.5.10 では対象外です。詳しくは [docs/guard.md](docs/guard.md)。
 
+## ローカル LLM のモデルを調べる
+```bash
+pipx install git+https://github.com/zephel01/hf-model-audit   # 検査は hf-model-audit が担う（別に入れる）
+sudo kanmonctl model list                     # kanmond が調べたモデルと判定
+kanmonctl model check bartowski/Qwen3-8B-GGUF # 入れる前に Hugging Face のリポジトリを調べる
+```
+kanmond はモデルの置き場の名前・大きさ・時刻だけを見て、中身は読みません。新しいモデルの書き込みが落ち着いたら、ファイルの持ち主のユーザーで hf-model-audit を呼び、CRITICAL なら M1、WARN なら M2 で知らせます。詳しくは [docs/model.md](docs/model.md)。
+
 ## ブラウザで履歴を見る
 ```bash
 kanmonctl web            # ブラウザが開きます。Ctrl-C で終わります（sudo は不要）
@@ -218,6 +229,7 @@ sudo kanmonctl export --hours 24 > shared.jsonl  # 伏せたログ。--domains m
 | [docs/detections.md](docs/detections.md) | 検知ルールの書き方、フィールド一覧、同梱ルール |
 | [docs/configuration.md](docs/configuration.md) | 設定、CLI、許可/拒否ルール、保存先 |
 | [docs/inspect.md](docs/inspect.md) | パッケージの更新の検査（`kanmonctl inspect`）の仕組み・特徴・点数、既知の悪性パッケージとの照合 |
+| [docs/model.md](docs/model.md) | ローカル LLM のモデルの検査（hf-model-audit を呼ぶ）の使い方・仕組み |
 | [docs/guard.md](docs/guard.md) | kanmon guard（npm・pip を入れる前に止める）の使い方・仕組み・対象外 |
 | [docs/mal-data.md](docs/mal-data.md) | 既知の悪性パッケージの一覧の作り方・配り方・署名の鍵 |
 | [docs/design-v1.md](docs/design-v1.md) | 設計書（脅威モデル・アーキテクチャ・ロードマップ） |
@@ -233,7 +245,7 @@ sudo kanmonctl export --hours 24 > shared.jsonl  # 伏せたログ。--domains m
 - [x] ブラウザの履歴ビューア（履歴・プロセスのつながり）
 - [x] 既知の悪性パッケージ（OpenSSF）との手元での照合
 - [x] kanmon guard：手元のレジストリの代理（npm・pip）で、悪性・公開直後の版を入れる前に止める
-- [ ] ローカル LLM のモデルの検査（新しい GGUF・テンプレートを hf-model-audit で調べ、通信と結び付ける）
+- [x] ローカル LLM のモデルの検査（新しい GGUF・テンプレートを hf-model-audit で調べ、通信と結び付ける）
 - [ ] ロックファイルの検査（package-lock・pnpm-lock・uv.lock）
 - [ ] 新規登録ドメイン（NRD）フィード、syslog / SIEM 連携
 

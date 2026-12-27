@@ -363,7 +363,12 @@ fn audit(
                 let r = if matches!(t, Target::OllamaTemplates { .. }) { model::ollama_only(r) } else { r };
                 if model::unreadable_only(&r) {
                     // 中身が怪しいのではなく、検査を動かすユーザーに読む権限が無い
-                    return ("error".into(), Some(r), format!("uid {} のユーザーでは読めません（検査は持ち主のユーザーで動かします）", u.uid), ver);
+                    return (
+                        "error".into(),
+                        Some(r),
+                        format!("uid {} のユーザーでは読めません（検査は持ち主のユーザーで動かします）", u.uid),
+                        ver,
+                    );
                 }
                 (r.verdict.clone(), Some(r), String::new(), ver)
             }

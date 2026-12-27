@@ -166,3 +166,12 @@ refresh_hours = 24
 enabled = false
 # guard の判定を受けるソケット。空文字で無効
 # socket = "/run/kanmon/guard.sock"
+
+# ローカル LLM のモデルの検査（v0.5.11、docs/model.md）。モデルの置き場を見張り、新しい GGUF を
+# ファイルの持ち主のユーザーで hf-model-audit に調べさせる（root では動かさない）。hf-model-audit は別に入れる
+[model]
+enabled = true
+# hf-model-audit の場所（空なら持ち主の ~/.local/bin・/opt/homebrew/bin・/usr/local/bin から探す）
+# auditor = "/Users/you/.local/bin/hf-model-audit"
+# 追加で見張る場所（~/ は各ユーザーのホーム）
+# roots = ["~/models"]
