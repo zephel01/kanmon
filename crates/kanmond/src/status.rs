@@ -307,6 +307,15 @@ pub struct Snapshot {
     /// kanmon guard を使う前提で見張っている（`[guard] enabled`、v0.5.11）。false のときは出さない
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub guard_enabled: bool,
+    /// guard が通した版の記録の件数と、そのうち後から悪性の一覧に載った件数（v0.5.16）。記録していなければ出さない
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard_seen: Option<GuardSeen>,
+}
+
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct GuardSeen {
+    pub entries: usize,
+    pub hits: usize,
 }
 
 pub struct Shared {
@@ -661,6 +670,7 @@ mod tests {
             last_event_at: Some("2026-11-18T12:30:00.123+09:00".into()),
             events_path: "/Library/Logs/kanmon/events.jsonl".into(),
             guard_enabled: false,
+            guard_seen: None,
         };
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/status-snapshot.json");
         let fixture: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();

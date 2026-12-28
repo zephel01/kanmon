@@ -477,14 +477,25 @@ J
     [ "$(grep -c '"kind":"lockfile"' "$W/events.jsonl" 2>/dev/null)" -ge 6 ] && break
     sleep 1
   done
-  # 一覧を更新（left-pad 1.3.0 を足す）。本体と署名を一時ファイルに作ってから置き換える
-  printf 'KMAL1\t%s\t4\nnpm\tis-number\tMAL-TEST-0001\tv=7.0.0\nnpm\tleft-pad\tMAL-TEST-0009\tv=1.3.0\nrubygems\tkg-evil-gem\tMAL-TEST-0101\tv=1.0.0\ngo\tgithub.com/KgEvil/mod\tMAL-TEST-0102\tv=v1.2.3\n' "$(date +%s)" | gzip -n > "$LM/new.gz"
-  minisign -S -s "$LM/test.key" -m "$LM/new.gz" -x "$LM/new.gz.minisig" >/dev/null
-  mv "$LM/new.gz.minisig" "$LM/mal.kmal.gz.minisig"; mv "$LM/new.gz" "$LM/mal.kmal.gz"
+  # 一覧を更新（left-pad 1.3.0 と、Y で guard が通した six 1.16.0 を足す）。本体と署名を一時ファイルに作ってから置き換える
+  aa_list() {
+    printf 'KMAL1\t%s\t5\nnpm\tis-number\tMAL-TEST-0001\tv=7.0.0\nnpm\tleft-pad\tMAL-TEST-0009\tv=1.3.0\npypi\tsix\tMAL-TEST-0004\tv=1.16.0\nrubygems\tkg-evil-gem\tMAL-TEST-0101\tv=1.0.0\ngo\tgithub.com/KgEvil/mod\tMAL-TEST-0102\tv=v1.2.3\n' "$1" | gzip -n > "$LM/new.gz"
+    minisign -S -s "$LM/test.key" -m "$LM/new.gz" -x "$LM/new.gz.minisig" >/dev/null
+    mv "$LM/new.gz.minisig" "$LM/mal.kmal.gz.minisig"; mv "$LM/new.gz" "$LM/mal.kmal.gz"
+  }
+  AA_GEN=$(date +%s)
+  aa_list "$AA_GEN"
   for _ in $(seq 1 45); do
-    grep -q 'MAL-TEST-0009' "$W/events.jsonl" 2>/dev/null && break
+    grep -q 'MAL-TEST-0009' "$W/events.jsonl" 2>/dev/null \
+      && { [ ! -f "$W/y-uv-ran.txt" ] || grep -q 'MAL-TEST-0004' "$W/events.jsonl" 2>/dev/null; } && break
     sleep 1
   done
+  # 同じ中身で作り直した一覧（作成時刻だけ違う）では、guard が通した版の当たりを知らせ直さない（v0.5.16）
+  if [ -f "$W/y-uv-ran.txt" ]; then
+    aa_list "$((AA_GEN + 1))"
+    sleep 40
+    echo ran > "$W/aa-recheck-ran.txt"
+  fi
   sleep 2
   rc=0; "$KANMONCTL" lock check "$LW" --json --file "$LM/mal.kmal.gz" --pubkey "$LPK" > "$W/aa-check.jsonl" 2>/dev/null || rc=$?
   echo "$rc" > "$W/aa-check-exit.txt"
@@ -753,6 +764,16 @@ if os.path.exists(wd("aa-ran.txt")):
     check("AA: kanmonctl lock check がフォルダをたどり、悪性ありで終了コード 3",
           open(wd("aa-check-exit.txt")).read().strip() == "3" and len(rows) == 6
           and any(r.get("hits") for r in rows if r["path"].endswith("/a/package-lock.json")))
+
+if os.path.exists(wd("aa-recheck-ran.txt")):
+    g6 = [e for e in evs if e["network"]["kind"] == "package" and e["kanmon"].get("guard", {}).get("decision") == "recheck"]
+    g6six = [e for e in g6 if e.get("package", {}).get("name") == "six"]
+    check("AA: Y で guard が通した six 1.16.0 が後から一覧に載ると G6（critical、MAL-TEST-0004、通した日時と頼んだプロセス）",
+          len(g6six) >= 1 and "G6" in sig(g6six[0]) and g6six[0]["kanmon"]["level"] == "critical"
+          and g6six[0]["kanmon"]["guard"].get("id") == "MAL-TEST-0004" and g6six[0]["package"].get("version") == "1.16.0"
+          and "に guard が" in g6six[0]["kanmon"]["guard"].get("detail", ""))
+    check("AA: 一覧を作り直しても、同じ当たりは知らせ直さない。通しただけの版（is-number 6.0.0）は G6 にならない",
+          len(g6six) == 1 and not [e for e in g6 if e.get("package", {}).get("name") == "is-number"])
 
 if os.path.exists(wd("ab-ran.txt")):
     def jload(n):

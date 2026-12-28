@@ -167,6 +167,9 @@ refresh_hours = 24
 enabled = false
 # guard の判定を受けるソケット。空文字で無効
 # socket = "/run/kanmon/guard.sock"
+# guard が通した版を記録しておく日数（最後に通してから）。悪性の一覧が更新されるたびに照合し直し、
+# 後から悪性と分かった版を G6 で知らせる（v0.5.16。npx・uvx・グローバルな導入のようにロックファイルが残らないものも）
+# seen_days = 180
 
 # ローカル LLM のモデルの検査（v0.5.11、docs/model.md）。モデルの置き場を見張り、新しい GGUF を
 # ファイルの持ち主のユーザーで hf-model-audit に調べさせる（root では動かさない）。hf-model-audit は別に入れる

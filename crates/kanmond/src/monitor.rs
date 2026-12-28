@@ -114,6 +114,9 @@ pub struct Monitor {
     model_rx: Option<Receiver<crate::modelwatch::ModelMsg>>,
     /// ロックファイルの照合の結果（v0.5.12）
     lock_rx: Option<Receiver<crate::lockwatch::LockResult>>,
+    /// guard が通した版の記録（v0.5.16）と、悪性の一覧の更新で照合し直した結果
+    guard_seen: crate::guardseen::Recorder,
+    seen_rx: Option<Receiver<crate::guardseen::Recheck>>,
     /// 危険と判定したモデルがある間の終わり（UNIX 秒）。M4・M5 の前提
     model_alert_until: i64,
     /// モデルの配布元へつないだ最近のプロセス（落としたプロセスの推定。30 分）
@@ -274,6 +277,12 @@ impl Monitor {
         } else {
             None
         };
+        let (guard_seen, seen_rx) = if cfg.mal.enabled && !cfg.guard.socket.is_empty() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            (crate::guardseen::spawn(cfg.clone(), tx), Some(rx))
+        } else {
+            (crate::guardseen::Recorder::none(), None)
+        };
         let notifier = Notifier::new(&cfg.notify, Some(shared.clone()));
         let rules_mtime = std::fs::metadata(&cfg.rules_file).and_then(|m| m.modified()).ok();
         let obs_rx = if cfg.dns.enabled {
@@ -366,6 +375,8 @@ impl Monitor {
             guard_uid: crate::guardlink::uid_of(&cfg.guard.user),
             model_rx,
             lock_rx,
+            guard_seen,
+            seen_rx,
             model_alert_until: 0,
             model_dl: std::collections::VecDeque::new(),
             print: false,
@@ -628,6 +639,22 @@ impl Monitor {
         for m in lock_msgs {
             if let Err(e) = self.emit_lock(m) {
                 crate::logln!("ロックファイルの照合のイベントを保存できません: {e:#}");
+            }
+        }
+        // guard が通した版の照合し直しの結果（v0.5.16）
+        if let Some((entries, hits)) = self.guard_seen.stats() {
+            let g = crate::status::GuardSeen { entries, hits };
+            self.shared.update(|s| s.guard_seen = Some(g));
+        }
+        let mut seen_msgs = vec![];
+        if let Some(rx) = &self.seen_rx {
+            while let Ok(m) = rx.try_recv() {
+                seen_msgs.push(m);
+            }
+        }
+        for m in seen_msgs {
+            if let Err(e) = self.emit_recheck(m) {
+                crate::logln!("guard が通した版の照合し直しのイベントを保存できません: {e:#}");
             }
         }
         // 検知ルール・許可ルールのホットリロード（5 秒ごと）
@@ -1956,6 +1983,20 @@ impl Monitor {
         if let Some(p) = client {
             e.process = p;
         }
+        // 実際にファイルを渡したもの（パッケージ情報だけの meta は除く）を記録し、一覧の更新で照合し直す
+        if facts.decision == "allow" && facts.what != "meta" {
+            if let Some(pkg) = &e.package {
+                if let (Some(ver), Some(eco)) = (&pkg.version, kanmon_core::mal::Eco::parse(&pkg.type_)) {
+                    self.guard_seen.send(crate::guardseen::Seen {
+                        eco,
+                        name: pkg.name.clone(),
+                        version: ver.clone(),
+                        ts: now,
+                        by: seen_by(&e.process),
+                    });
+                }
+            }
+        }
         let dedup = format!(
             "guard|{}|{}|{}|{}",
             facts.decision,
@@ -1975,6 +2016,97 @@ impl Monitor {
         self.record_alert(&v, out.level, out.score, kind, &title, &body);
         let min = self.min_notify_level();
         self.notifier.send(Message { level: out.level, title, body, dedup_key: dedup }, min);
+        Ok(())
+    }
+
+    /// guard が通した版が、後から悪性の一覧に載った（v0.5.16）。1 件ずつと、上限を超えた分のまとめ
+    fn emit_recheck(&mut self, r: crate::guardseen::Recheck) -> Result<()> {
+        let fmt_t = |t: i64| {
+            chrono::DateTime::from_timestamp(t, 0)
+                .map(|d| d.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string())
+                .unwrap_or_else(|| "?".into())
+        };
+        let mut items: Vec<(Option<ev::PackageField>, ev::GuardFacts, String)> = r
+            .hits
+            .iter()
+            .map(|h| {
+                let by = if h.by.is_empty() { String::new() } else { format!("、頼んだプロセス {}", h.by) };
+                let when = if h.count > 1 {
+                    format!("{} 〜 {} に guard が {} 回通した{by}", fmt_t(h.first), fmt_t(h.last), h.count)
+                } else {
+                    format!("{} に guard が通した{by}", fmt_t(h.first))
+                };
+                (
+                    Some(ev::PackageField {
+                        name: h.name.clone(),
+                        version: Some(h.version.clone()),
+                        type_: h.eco.as_str().into(),
+                    }),
+                    ev::GuardFacts {
+                        decision: "recheck".into(),
+                        reason: "malicious".into(),
+                        id: Some(h.id.clone()),
+                        detail: when,
+                        ..Default::default()
+                    },
+                    format!("recheck|{}|{}|{}|{}", h.eco.as_str(), h.name, h.version, h.id),
+                )
+            })
+            .collect();
+        if r.more > 0 {
+            items.push((
+                None,
+                ev::GuardFacts {
+                    decision: "recheck".into(),
+                    reason: "malicious".into(),
+                    detail: format!(
+                        "ほかに {} 件（一覧は kanmonctl guard status、記録は {}）",
+                        r.more,
+                        crate::guardseen::state_path(&self.cfg).display()
+                    ),
+                    ..Default::default()
+                },
+                format!("recheck|more|{}", r.mal_generated),
+            ));
+        }
+        for (package, facts, dedup) in items {
+            let now = Utc::now().timestamp();
+            let learning = self.learning();
+            let mut e = Event {
+                timestamp: Local::now().to_rfc3339_opts(SecondsFormat::Millis, false),
+                event: ev::EventMeta {
+                    id: self.next_id(),
+                    kind: "alert".into(),
+                    action: "package_recheck".into(),
+                    outcome: None,
+                },
+                host: ev::Host { name: self.host.clone(), os: self.os.into() },
+                network: ev::Network {
+                    kind: "package".into(),
+                    direction: "none".into(),
+                    transport: "none".into(),
+                    scope: None,
+                },
+                package,
+                ..Default::default()
+            };
+            e.kanmon.mode = if learning { "learning".into() } else { self.cfg.mode.clone() };
+            e.kanmon.learning = learning;
+            e.kanmon.guard_active = self.cfg.guard.enabled;
+            e.kanmon.guard_uv = self.cfg.guard.enabled && self.guard_uv;
+            e.kanmon.guard = Some(facts);
+            let mut v = serde_json::to_value(&e)?;
+            let out = scoring::apply(&mut v, &self.dets, &self.rules, &self.cfg.thresholds);
+            self.store.insert_event(&v, now)?;
+            self.jsonl_write(&v)?;
+            if self.print {
+                println!("{}", serde_json::to_string(&v)?);
+            }
+            let (title, body) = kanmon_core::format::alert_text(&v);
+            self.record_alert(&v, out.level, out.score, "package", &title, &body);
+            let min = self.min_notify_level();
+            self.notifier.send(Message { level: out.level, title, body, dedup_key: dedup }, min);
+        }
         Ok(())
     }
 
@@ -2145,6 +2277,12 @@ fn is_model_host(d: &str) -> bool {
 }
 
 /// 仕込みの走査の結果に、guard へ向けた uv の proxy-index があるか（G1u の前提）
+/// 頼んだプロセスの短い書き方（例：`npm ← node ← claude`）。親は 3 つまで
+fn seen_by(p: &ev::Process) -> String {
+    let Some(name) = p.name.as_deref().filter(|n| !n.is_empty()) else { return String::new() };
+    std::iter::once(name).chain(p.parent_chain.iter().take(3).map(String::as_str)).collect::<Vec<_>>().join(" ← ")
+}
+
 fn guard_uv_of(items: &[kanmon_core::persist::Item]) -> bool {
     items.iter().any(|i| {
         i.kind == "pkg_registry"

@@ -138,6 +138,8 @@ pub struct GuardCfg {
     pub allowed_uids: Vec<u32>,
     /// guard の待ち受けポート（判定の送信元ポートから、頼んだプロセスを引くため）
     pub port: u16,
+    /// guard が通した版を記録しておく日数（最後に通してから。悪性の一覧の更新で照合し直す。v0.5.16）
+    pub seen_days: u32,
 }
 
 impl Default for GuardCfg {
@@ -152,6 +154,7 @@ impl Default for GuardCfg {
             user: if cfg!(target_os = "macos") { "_kanmonguard".into() } else { "kanmon-guard".into() },
             allowed_uids: vec![],
             port: 18873,
+            seen_days: 180,
         }
     }
 }

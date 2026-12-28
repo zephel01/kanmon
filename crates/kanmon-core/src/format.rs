@@ -231,6 +231,10 @@ fn guard_text(v: &Value, level: &str, score: i64) -> (String, String) {
         ("guard", _) => "kanmon guard の一時的な素通しが始まった".to_string(),
         (_, "block") => format!("{eco} {pkg} を止めた"),
         (_, "filter") => format!("{eco} {pkg} の情報から既知の悪性の版を外した"),
+        (_, "recheck") if s(v, "package.name").is_none() => {
+            "以前 guard が通した版が、ほかにも悪性の一覧に載った".to_string()
+        }
+        (_, "recheck") => format!("以前 guard が通した {eco} {pkg} が、後から悪性の一覧に載った"),
         _ => format!("{eco} {pkg} を通した"),
     };
     let title = format!("kanmon {} {}点: {what}", level.to_uppercase(), score);
@@ -264,6 +268,12 @@ fn guard_text(v: &Value, level: &str, score: i64) -> (String, String) {
     if decision == "block" {
         lines
             .push("  ※ 入れる前に止めたので、手元には入っていません。急ぐときは sudo kanmonctl guard pause 15m".into());
+    }
+    if decision == "recheck" {
+        lines.push(
+            "  ※ 入れたときは一覧に載っていませんでした。入れた場所（npx・uvx のキャッシュ、グローバルな導入、プロジェクト）を確かめ、消して、認証情報を替えるか検討してください"
+                .into(),
+        );
     }
     if let Some(ts) = s(v, "@timestamp") {
         lines.push(format!("【時刻】{ts}  id {}", s(v, "event.id").unwrap_or("?")));
@@ -573,6 +583,23 @@ mod tests {
         assert!(title.contains("ローカルの IP を公開しているドメイン"), "{title}");
         assert!(body.contains("暗号化 DNS（DoH）の答え: 127.0.0.1"), "{body}");
         assert!(body.contains("TTL: 170713 秒"), "{body}");
+    }
+
+    #[test]
+    fn guard_recheck_text() {
+        let v = json!({"network": {"kind": "package"},
+            "package": {"name": "six", "version": "1.16.0", "type": "pypi"},
+            "kanmon": {"level": "critical", "score": 100, "guard": {"decision": "recheck", "reason": "malicious",
+                "id": "MAL-TEST-0004", "detail": "2026-12-29 06:00 に guard が通した、頼んだプロセス uv ← zsh"}}});
+        let (title, body) = alert_text(&v);
+        assert!(title.contains("以前 guard が通した pypi six 1.16.0 が、後から悪性の一覧に載った"), "{title}");
+        assert!(body.contains("一覧の id: MAL-TEST-0004"), "{body}");
+        assert!(body.contains("入れたときは一覧に載っていませんでした"), "{body}");
+        // 上限を超えた分のまとめ（パッケージなし）
+        let v = json!({"network": {"kind": "package"},
+            "kanmon": {"level": "critical", "score": 100, "guard": {"decision": "recheck", "reason": "malicious",
+                "detail": "ほかに 3 件"}}});
+        assert!(alert_text(&v).0.contains("ほかにも悪性の一覧に載った"));
     }
 
     #[test]
