@@ -1,8 +1,9 @@
 # kanmon guard（手元のレジストリの代理、v0.5.10）。
-# - network.kind = package：guard の判定（block 止めた・filter 悪性の版だけ外した・allow 通した）。kanmon.guard.* と package.*
+# - network.kind = package：guard の判定（block 止めた・filter 悪性の版だけ外した・allow 通した）と、
+#   以前通した版が後から悪性の一覧に載った知らせ（recheck、v0.5.16）。kanmon.guard.* と package.*
 # - network.kind = guard：一時的な素通し（sudo kanmonctl guard pause）が始まった
 # - G1・G2 は kanmond の [guard] enabled = true（npm・pip が guard を通る前提）のときだけ当たる
-# uv は v0.5.10 では guard の対象外（uv.lock に代理の URL が残るため）。G1 からも外している。
+# uv は v0.5.15 から試験的に対象（proxy-index）。uv の迂回は G1 ではなく G1u で見る（kanmon.guard_uv のときだけ）。
 lists:
   # guard を通すパッケージマネージャ（インタプリタ経由のものはスクリプト名でも一致する）
   guard_clients: [npm, npm-cli.js, npx, npx-cli.js, pnpm, pnpm.cjs, pnpm.js, yarn, yarn.js, yarn.cjs, pip, pip3, pipx]
@@ -84,6 +85,16 @@ detections:
     description: パッケージ情報から既知の悪性の版を外した（ほかの版は入れられる。その版を指定している依存やロックファイルが無いか確かめる）
     kinds: [package]
     when: { field: kanmon.guard.decision, op: eq, value: filter }
+
+  - id: G6
+    name: guard_recheck_malicious
+    points: 100
+    description: 以前 kanmon guard が通した版が、後から既知の悪性パッケージの一覧に載った（入れた場所を確かめて消し、認証情報の入れ替えを検討）
+    kinds: [package]
+    when:
+      all:
+        - { field: kanmon.guard.decision, op: eq, value: recheck }
+        - { field: kanmon.guard.reason, op: eq, value: malicious }
 
   - id: G4
     name: guard_paused

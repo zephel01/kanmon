@@ -473,12 +473,28 @@ fn report_change(p: &Path, old: &str, new: &str, dry_run: bool) -> Result<()> {
     Ok(())
 }
 
-/// kanmond が `[guard] enabled = true` で動いているか（状態ソケットに聞く。聞けなければ None）
-fn kanmond_guard_enabled() -> Option<bool> {
+/// kanmond の状態（状態ソケットに聞く。聞けなければ None）
+fn kanmond_status() -> Option<serde_json::Value> {
     let sock = if cfg!(target_os = "macos") { "/var/run/kanmond.sock" } else { "/run/kanmon/kanmond.sock" };
     let out = crate::web::socket_call(Path::new(sock), &serde_json::json!({"cmd": "status"})).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&out).ok()?;
+    serde_json::from_str(&out).ok()
+}
+
+/// kanmond が `[guard] enabled = true` で動いているか（聞けなければ None）
+fn kanmond_guard_enabled() -> Option<bool> {
+    let v = kanmond_status()?;
     Some(v.get("guard_enabled").and_then(serde_json::Value::as_bool).unwrap_or(false))
+}
+
+/// guard が通した版の記録（v0.5.16）の行。kanmond に聞けない・記録していなければ None
+fn seen_line(v: &serde_json::Value) -> Option<String> {
+    let g = v.get("guard_seen")?;
+    let (n, hits) = (g["entries"].as_u64()?, g["hits"].as_u64().unwrap_or(0));
+    Some(if hits > 0 {
+        format!("通した版の記録：{n} 件（後から悪性の一覧に載った版：{hits} 件。kanmonctl alerts で G6 を確かめてください）")
+    } else {
+        format!("通した版の記録：{n} 件（後から悪性の一覧に載った版：0 件）")
+    })
 }
 
 pub fn run_remove() -> Result<i32> {
@@ -562,6 +578,10 @@ pub fn run_status(port: u16) -> Result<i32> {
             println!("kanmon guard：{e:#}");
             code = 2;
         }
+    }
+    // guard が止まっていても、kanmond に記録があれば出す（v0.5.16）
+    if let Some(l) = kanmond_status().as_ref().and_then(seen_line) {
+        println!("{l}");
     }
     let npmrc = std::fs::read_to_string(h.join(".npmrc")).unwrap_or_default();
     let npm_ok = npmrc.lines().filter_map(kv).any(|(k, v)| k == "registry" && is_guard_url(&v));
@@ -703,6 +723,15 @@ mod tests {
         backup_once(&p).unwrap();
         assert_eq!(std::fs::read_to_string(backup_path(&p)).unwrap(), "a\n");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn seen_status_line() {
+        let v = serde_json::json!({"guard_seen": {"entries": 12, "hits": 0}});
+        assert_eq!(seen_line(&v).unwrap(), "通した版の記録：12 件（後から悪性の一覧に載った版：0 件）");
+        let v = serde_json::json!({"guard_seen": {"entries": 12, "hits": 2}});
+        assert!(seen_line(&v).unwrap().contains("2 件。kanmonctl alerts で G6"));
+        assert!(seen_line(&serde_json::json!({"guard_enabled": true})).is_none());
     }
 
     #[test]

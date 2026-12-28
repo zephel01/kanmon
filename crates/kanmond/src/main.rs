@@ -23,6 +23,7 @@ mod config;
 mod dnswatch;
 mod feeds;
 mod guardlink;
+mod guardseen;
 mod identity;
 mod lockwatch;
 mod logfile;
