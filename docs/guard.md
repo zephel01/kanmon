@@ -17,6 +17,7 @@ kanmonctl guard status          # 動いているか、一覧の件数、自分�
 # 2. 自分の npm・pip を guard に向ける（sudo なしで。~/.npmrc と pip.conf を書き換え、前のファイルは控えを取る）
 kanmonctl guard setup
 kanmonctl guard setup --dry-run # 書き換えた後の中身を見るだけ
+kanmonctl guard setup --uv      # uv も向ける（uv.toml に proxy-index を書く。試験的。v0.5.15）
 
 # 3. 迂回の見張り（G1・G2）を使うなら、kanmond の設定で [guard] enabled = true にして再起動
 
@@ -87,16 +88,39 @@ kanmond は、判定に付いた送信元ポートから guard へつないだ�
 
 クールダウンでパッケージ情報から版を外したことは、日常的に起きるので知らせません（tarball を直接頼まれて止めたときは G3）。
 
+## uv（proxy-index、試験的。v0.5.15）
+
+uv の proxy-index（プレビュー機能）を使い、`uv.lock` には元の URL（`https://pypi.org/simple`・`https://files.pythonhosted.org/packages/…`）を残したまま、取得だけを guard に向けます。ほかの環境・CI でも同じ uv.lock をそのまま使えます。
+
+```toml
+# ~/.config/uv/uv.toml（kanmonctl guard setup --uv が書く）
+preview-features = ["proxy-index"]
+
+[[proxy-index]]
+name = "kanmon-guard"
+url = "http://127.0.0.1:18873/uv/simple/"
+artifact-base-url = "http://127.0.0.1:18873/uv/packages/"
+proxy-for = "https://pypi.org/simple/"
+```
+
+- **索引**（`/uv/simple/<名前>/`）：pip と同じく止める版を消し、ファイルの URL を `/uv/packages/<files.pythonhosted.org の /packages/ 以降>` に向け直す（uv は artifact-base-url の下の URL しか受け付けず、uv.lock には上流の URL として書く。uv 0.14 で確認）
+- **配布ファイル**（`/uv/packages/<パス>`）：上流の同じパスのファイルを、索引に同じ URL で載っているか確かめ、判定し、sha256 と照合してから返す。uv は uv.lock があると索引を見ずに取りに来るので、**ロック済みの悪性の版はここで止まる**
+- **HEAD** は 405 を返す（uv は GET に切り替える）
+- setup は、手元の uv が proxy-index を読めるかを一時的な設定で確かめてから書く。読めない版（uv 0.13.0 以前で確認）には書かずに更新を案内する
+- uv のキャッシュ：guard は `Cache-Control: no-store` で返し、止めた版はキャッシュがあっても取り直しに来て止まることを uv 0.14 で確かめた。ただし uv の版によって変わりうるので、気になる版は `uv cache clean <名前>`【要検証：uv の版ごとの違い】
+- 対象は PyPI（`proxy-for = https://pypi.org/simple/`）だけ。プロジェクトの pyproject.toml に別の索引（`[[tool.uv.index]]`）を書いたものは guard を通らない
+
 ## 迂回の見張り（kanmond の `[guard] enabled = true` のとき）
 
 - **G1**（+60）：npm・pnpm・yarn・pip の本体か配下が、`registry.npmjs.org`・`pypi.org`・`files.pythonhosted.org` へ直接つないだ。`--registry` の指定、プロジェクトの `.npmrc`、環境変数での上書き、設定の書き換えで起きます。宛先の名前は DNS・SNI の観測で付けるので、名前が分からない接続（社内の代理の中を通るもの等）には当たりません。また、kanmond は接続の一覧を一定の間隔（既定 0.5 秒）で見るので、1 秒に満たずに終わる直接の取得（小さな `npm install` 等）は捉えられないことがあります（Mac の実機で確認。止めるのは guard 自身の判定なので、こちらはこの限界を受けません）
-- **G2**（+30）：`~/.npmrc` の `registry=`・pip.conf の `index-url` が guard 以外に変わった、または guard の行が消えた（居座りの走査で読む。既定 1 時間ごと）
+- **G1u**（+60、v0.5.15）：uv を guard に向けた（誰かの `uv.toml` に guard の proxy-index がある）のに、uv の本体か配下が `pypi.org`・`files.pythonhosted.org` へ直接つないだ。`--index` の指定、設定の書き換え、proxy-index を読めない古い uv で起きる。uv を向けていなければ当たらない（G1 は uv を対象外のまま）
+- **G2**（+30）：`~/.npmrc` の `registry=`・pip.conf の `index-url`・`uv.toml` の guard の proxy-index が guard 以外に変わった、または guard の行が消えた（居座りの走査で読む。既定 1 時間ごと）
 
 `npm publish`・`npm login` は guard を通らないので、レジストリへ直接行ってください（G1 が出ます）。
 
-## 対象外（v0.5.10）
+## 対象外
 
-- **uv**：`uv.lock` に代理の URL（`http://127.0.0.1:18873/…`）が残り、ほかの環境で使えなくなるため、guard と G1 の対象から外しています。uv の proxy-index（プレビュー機能。uv.lock には元の URL を残したまま、取得だけを代理に向ける）で避ける予定です（v0.5.15）。それまではロックファイルの照合（v0.5.12）で守ります。proxy-index に対応した uv の版は【要検証】
+- **uv の既定の設定**：`guard setup --uv` を使わない限り、uv は対象外（pip.conf の `index-url` を uv に読ませると、uv.lock に代理の URL が残るため）。ロックファイルの照合（v0.5.12）で守る
 - pnpm・yarn v1：`.npmrc` の `registry=` を読むので guard を通るはずですが、tarball の取得先の扱いは確かめていません【要検証】
 - yarn berry（`.yarnrc.yml`）・bun（`bunfig.toml`）・RubyGems・Go・Composer・コンテナ・Git や URL を直接指定した依存
 - 設定を無視して直接つなぐツール（G1 で知らせるだけで、止めはしません。止めるのは eBPF・Network Extension の段階）

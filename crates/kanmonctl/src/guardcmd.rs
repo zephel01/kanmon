@@ -1,6 +1,7 @@
 //! `kanmonctl guard`：kanmon guard（手元のレジストリの代理、v0.5.10）を使う設定と状態。
 //!
-//! - `setup`：`~/.npmrc` の `registry=` と pip.conf の `index-url` を guard に向ける（前のファイルは控えを取る）
+//! - `setup`：`~/.npmrc` の `registry=` と pip.conf の `index-url` を guard に向ける（前のファイルは控えを取る）。
+//!   `--uv` で uv の `uv.toml` に proxy-index（プレビュー機能）を書き足す（試験的。v0.5.15）
 //! - `remove`：guard に向けた行を外し、控えにあった前の値に戻す（setup の後に足した行は残す）
 //! - `status`：guard の状態（一覧の件数・クールダウン・素通し）と、この利用者の設定
 //! - `pause 15m` / `resume`（sudo）：一時的な素通し。root の持ち物のファイルに期限を書く（最長 60 分）
@@ -23,11 +24,14 @@ pub fn pip_url(port: u16) -> String {
     format!("http://127.0.0.1:{port}/pypi/simple/")
 }
 
+/// uv の proxy-index に書く名前（remove はこの名前の項目だけを外す）
+pub const UV_INDEX_NAME: &str = "kanmon-guard";
+
 /// guard に向けた値か（ポートは問わない）
 pub fn is_guard_url(v: &str) -> bool {
     let v = v.trim();
     (v.starts_with("http://127.0.0.1:") || v.starts_with("http://localhost:"))
-        && (v.contains("/npm") || v.contains("/pypi/simple"))
+        && (v.contains("/npm") || v.contains("/pypi/simple") || v.contains("/uv/simple"))
 }
 
 /// 素通しのファイルの既定（kanmon-guard の既定と同じ）
@@ -149,6 +153,125 @@ pub fn unset_pip_index(text: &str, previous: Option<&str>) -> String {
     join(&out)
 }
 
+// ---------------------------------------------------------------- uv（proxy-index、プレビュー機能）
+
+/// uv の利用者の設定ファイル（`$XDG_CONFIG_HOME/uv/uv.toml`、無ければ `~/.config/uv/uv.toml`。macOS も同じ）
+pub fn uv_toml(home: &Path) -> PathBuf {
+    match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        Some(x) => PathBuf::from(x).join("uv/uv.toml"),
+        None => home.join(".config/uv/uv.toml"),
+    }
+}
+
+/// uv.toml に、guard へ向ける proxy-index を書く。同じ名前の古い項目は置き換え、
+/// `preview-features` に `proxy-index` を足す（既存の値は消さない）。ほかの設定はそのまま
+pub fn set_uv_proxy(text: &str, port: u16) -> Result<String> {
+    let mut doc: toml_edit::DocumentMut = text.parse().context("uv.toml を TOML として読めません")?;
+    match doc.get_mut("preview-features") {
+        None => {
+            let mut a = toml_edit::Array::new();
+            a.push("proxy-index");
+            doc.insert("preview-features", toml_edit::value(a));
+        }
+        Some(item) => {
+            let a = item.as_array_mut().ok_or_else(|| anyhow!("uv.toml の preview-features が配列ではありません"))?;
+            if !a.iter().any(|v| v.as_str() == Some("proxy-index")) {
+                a.push("proxy-index");
+            }
+        }
+    }
+    let mut t = toml_edit::Table::new();
+    t.insert("name", toml_edit::value(UV_INDEX_NAME));
+    t.insert("url", toml_edit::value(format!("http://127.0.0.1:{port}/uv/simple/")));
+    t.insert("artifact-base-url", toml_edit::value(format!("http://127.0.0.1:{port}/uv/packages/")));
+    t.insert("proxy-for", toml_edit::value("https://pypi.org/simple/"));
+    match doc.get_mut("proxy-index") {
+        None => {
+            let mut arr = toml_edit::ArrayOfTables::new();
+            arr.push(t);
+            doc.insert("proxy-index", toml_edit::Item::ArrayOfTables(arr));
+        }
+        Some(item) => {
+            let arr = item
+                .as_array_of_tables_mut()
+                .ok_or_else(|| anyhow!("uv.toml の proxy-index が [[proxy-index]] の形ではありません"))?;
+            arr.retain(|x| x.get("name").and_then(|v| v.as_str()) != Some(UV_INDEX_NAME));
+            arr.push(t);
+        }
+    }
+    Ok(doc.to_string())
+}
+
+/// uv.toml から guard の proxy-index を外す。`drop_feature` なら `preview-features` の `proxy-index` も外す
+/// （setup の前の控えに無かったとき）。空になった配列・表は消す
+pub fn unset_uv_proxy(text: &str, drop_feature: bool) -> Result<String> {
+    let mut doc: toml_edit::DocumentMut = text.parse().context("uv.toml を TOML として読めません")?;
+    if let Some(arr) = doc.get_mut("proxy-index").and_then(|i| i.as_array_of_tables_mut()) {
+        arr.retain(|x| x.get("name").and_then(|v| v.as_str()) != Some(UV_INDEX_NAME));
+        if arr.is_empty() {
+            doc.remove("proxy-index");
+        }
+    }
+    if drop_feature {
+        if let Some(a) = doc.get_mut("preview-features").and_then(|i| i.as_array_mut()) {
+            a.retain(|v| v.as_str() != Some("proxy-index"));
+            if a.is_empty() {
+                doc.remove("preview-features");
+            }
+        }
+    }
+    Ok(doc.to_string())
+}
+
+/// uv.toml が guard の proxy-index を持ち、preview-features で有効にしているか
+pub fn uv_points_to_guard(text: &str) -> bool {
+    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else { return false };
+    let feature = doc
+        .get("preview-features")
+        .and_then(|i| i.as_array())
+        .is_some_and(|a| a.iter().any(|v| v.as_str() == Some("proxy-index")));
+    let index = doc.get("proxy-index").and_then(|i| i.as_array_of_tables()).is_some_and(|arr| {
+        arr.iter().any(|x| {
+            x.get("name").and_then(|v| v.as_str()) == Some(UV_INDEX_NAME)
+                && x.get("url").and_then(|v| v.as_str()).is_some_and(|u| is_guard_url(u) || u.contains("/uv/simple"))
+        })
+    });
+    feature && index
+}
+
+/// 控えの uv.toml に preview-features の proxy-index があったか
+fn uv_backup_had_feature(backup: &str) -> bool {
+    backup
+        .parse::<toml_edit::DocumentMut>()
+        .ok()
+        .and_then(|d| d.get("preview-features").and_then(|i| i.as_array()).cloned())
+        .is_some_and(|a| a.iter().any(|v| v.as_str() == Some("proxy-index")))
+}
+
+/// 手元の uv の版と、proxy-index に対応しているか（一時的な設定を `--config-file` で読ませて確かめる）。
+/// uv が無ければ None。外部コマンドは引数で渡し、シェルを通さない
+pub fn uv_support(port: u16) -> Option<(String, bool)> {
+    let ver = std::process::Command::new("uv").arg("--version").output().ok()?;
+    if !ver.status.success() {
+        return None;
+    }
+    let version = String::from_utf8_lossy(&ver.stdout).trim().to_string();
+    let dir = std::env::temp_dir().join(format!("kanmon-uvchk-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).ok()?;
+    let f = dir.join("uv.toml");
+    let ok = set_uv_proxy("", port).ok().and_then(|t| std::fs::write(&f, t).ok()).is_some()
+        && std::process::Command::new("uv")
+            .arg("--config-file")
+            .arg(&f)
+            .args(["tool", "dir"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+    let _ = std::fs::remove_dir_all(&dir);
+    Some((version, ok))
+}
+
 fn home() -> Result<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| anyhow!("HOME が分かりません"))
 }
@@ -234,7 +357,16 @@ pub fn guard_status(port: u16) -> Result<serde_json::Value> {
 /// プロジェクトや環境変数で別の取得先が指定されていないか
 fn overrides(cwd: &Path) -> Vec<String> {
     let mut v = vec![];
-    for k in ["npm_config_registry", "NPM_CONFIG_REGISTRY", "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL"] {
+    for k in [
+        "npm_config_registry",
+        "NPM_CONFIG_REGISTRY",
+        "PIP_INDEX_URL",
+        "PIP_EXTRA_INDEX_URL",
+        "UV_INDEX_URL",
+        "UV_DEFAULT_INDEX",
+        "UV_INDEX",
+        "UV_EXTRA_INDEX_URL",
+    ] {
         if let Ok(x) = std::env::var(k) {
             if !is_guard_url(&x) {
                 v.push(format!("環境変数 {k}={x} が guard を通らない取得先を指しています"));
@@ -252,7 +384,7 @@ fn overrides(cwd: &Path) -> Vec<String> {
     v
 }
 
-pub fn run_setup(port: u16, npm: bool, pip: bool, dry_run: bool) -> Result<i32> {
+pub fn run_setup(port: u16, npm: bool, pip: bool, uv: bool, dry_run: bool) -> Result<i32> {
     refuse_root()?;
     let h = home()?;
     if npm {
@@ -274,6 +406,22 @@ pub fn run_setup(port: u16, npm: bool, pip: bool, dry_run: bool) -> Result<i32> 
             }
         }
     }
+    if uv {
+        match uv_support(port) {
+            None => println!("uv：見つからないので書きません"),
+            Some((ver, false)) => println!(
+                "uv：{ver} は proxy-index（プレビュー機能）に対応していないので書きません。uv を更新してください（uv 0.14 で確認）"
+            ),
+            Some((ver, true)) => {
+                let p = uv_toml(&h);
+                let old = std::fs::read_to_string(&p).unwrap_or_default();
+                let new = set_uv_proxy(&old, port)?;
+                report_change(&p, &old, &new, dry_run)?;
+                println!("uv：{ver}。proxy-index はプレビュー機能で、uv の更新で変わることがあります（試験的）");
+                println!("  uv のキャッシュにある版は guard を通らずに使われることがあります。気になる版は uv cache clean <名前>");
+            }
+        }
+    }
     for w in overrides(&std::env::current_dir().unwrap_or_default()) {
         println!("注意：{w}");
     }
@@ -288,7 +436,9 @@ pub fn run_setup(port: u16, npm: bool, pip: bool, dry_run: bool) -> Result<i32> 
                 "迂回の見張り（G1・G2）を使うには、kanmond の設定の [guard] enabled = true にして再起動してください"
             ),
         }
-        println!("uv は v0.5.10 では guard の対象外です（uv.lock に代理の URL が残るため）");
+        if !uv {
+            println!("uv も guard に向けるには：kanmonctl guard setup --uv（試験的。uv の proxy-index を使い、uv.lock には元の URL が残ります）");
+        }
         // 導入時のスクリプトを普段は止めておく案内（設定は変えない。v0.5.13）
         let npmrc = std::fs::read_to_string(h.join(".npmrc")).unwrap_or_default();
         if npm && !ignores_scripts(&npmrc) {
@@ -356,6 +506,16 @@ pub fn run_remove() -> Result<i32> {
             );
         }
     }
+    let up = uv_toml(&h);
+    if let Ok(old) = std::fs::read_to_string(&up) {
+        let had = std::fs::read_to_string(backup_path(&up)).map(|b| uv_backup_had_feature(&b)).unwrap_or(false);
+        let new = unset_uv_proxy(&old, !had)?;
+        if new != old {
+            write_file(&up, &new)?;
+            changed += 1;
+            println!("{}：guard の proxy-index を外しました", up.display());
+        }
+    }
     if changed == 0 {
         println!("guard に向けた行はありませんでした");
     }
@@ -412,6 +572,15 @@ pub fn run_status(port: u16) -> Result<i32> {
         .any(|(k, v)| (k == "index-url" || k == "index_url") && is_guard_url(&v));
     println!("npm：{}", if npm_ok { "guard を通る" } else { "guard を通らない（kanmonctl guard setup）" });
     println!("pip：{}", if pip_ok { "guard を通る" } else { "guard を通らない（kanmonctl guard setup）" });
+    let uv_ok = std::fs::read_to_string(uv_toml(&h)).map(|t| uv_points_to_guard(&t)).unwrap_or(false);
+    println!(
+        "uv：{}",
+        if uv_ok {
+            "guard を通る（proxy-index、試験的）"
+        } else {
+            "guard を通らない（kanmonctl guard setup --uv）"
+        }
+    );
     for w in overrides(&std::env::current_dir().unwrap_or_default()) {
         println!("注意：{w}");
     }
@@ -534,6 +703,32 @@ mod tests {
         backup_once(&p).unwrap();
         assert_eq!(std::fs::read_to_string(backup_path(&p)).unwrap(), "a\n");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn uvtoml_edit() {
+        // 空から
+        let t = set_uv_proxy("", 18873).unwrap();
+        assert!(uv_points_to_guard(&t));
+        assert!(t.contains("artifact-base-url = \"http://127.0.0.1:18873/uv/packages/\""));
+        assert!(t.contains("proxy-for = \"https://pypi.org/simple/\""));
+        // 既存の設定と preview-features・ほかの proxy-index は残す。2 回書いても 1 つ
+        let orig = "native-tls = true\npreview-features = [\"pylock\"]\n\n[[proxy-index]]\nname = \"corp\"\nurl = \"https://corp.example/simple/\"\n";
+        let t = set_uv_proxy(&set_uv_proxy(orig, 18873).unwrap(), 18873).unwrap();
+        assert!(t.contains("native-tls = true") && t.contains("\"pylock\"") && t.contains("name = \"corp\""));
+        assert_eq!(t.matches("name = \"kanmon-guard\"").count(), 1);
+        assert_eq!(t.matches("proxy-index\"").count(), 1);
+        assert!(uv_points_to_guard(&t));
+        // 外す：guard の項目と、控えに無かった feature だけを外す
+        let back = unset_uv_proxy(&t, true).unwrap();
+        assert!(!uv_points_to_guard(&back));
+        assert!(back.contains("name = \"corp\"") && back.contains("\"pylock\"") && !back.contains("\"proxy-index\""));
+        assert_eq!(unset_uv_proxy(&set_uv_proxy("", 1).unwrap(), true).unwrap().trim(), "");
+        assert!(unset_uv_proxy(&t, false).unwrap().contains("\"proxy-index\""));
+        // 形の違う値は書き換えない（エラー）
+        assert!(set_uv_proxy("preview-features = true\n", 1).is_err());
+        assert!(set_uv_proxy("proxy-index = 3\n", 1).is_err());
+        assert!(!uv_points_to_guard("preview-features = [\"proxy-index\"]\n"));
     }
 
     #[test]

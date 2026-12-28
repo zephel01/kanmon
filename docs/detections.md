@@ -95,6 +95,7 @@ detections:
 | `package.name` / `version` / `type` | 調べたパッケージ（`inspect`）、kanmon guard が判定したパッケージ（`package`、v0.5.10）。type は pypi / npm。PyPI の名前は PEP 503 で正規化したもの |
 | `kanmon.guard.decision` / `reason` / `id` / `detail` / `what` / `paused_until` | kanmon guard の判定（`package`・`guard`、v0.5.10）：block（止めた）/ filter（パッケージ情報から悪性の版だけを外した）/ allow（通した）/ pause（素通しが始まった）。理由は malicious / cooldown / no_time / malformed / unverifiable / hash_mismatch / all_removed / paused / ok。`id` は悪性一覧の OSV の id、`what` は tarball / file / meta、`paused_until` は素通しの期限（UNIX 秒）。[docs/guard.md](guard.md) |
 | `kanmon.guard_active` | kanmond の `[guard] enabled = true`（npm・pip が guard を通る前提）。G1・G2 の前提（v0.5.10） |
+| `kanmon.guard_uv` | guard_active で、かつ利用者の `uv.toml` に guard の proxy-index がある（居座りの走査で読む）。G1u の前提（v0.5.15） |
 | `kanmon.model.verdict` / `checks` / `findings` / `source` / `repo` / `auditor_version` / `error` / `downloaded_by` | ローカル LLM のモデルの検査（`model`、v0.5.11）：判定（CRITICAL / WARN / OK / error / unscanned）、WARN 以上の hf-model-audit の check の ID、重い順の所見（上位 5 件の severity・check・title）、置き場（hf_cache / ollama / ollama_template / lmstudio / llamacpp / custom）、リポジトリ名・モデル名、hf-model-audit の版、検査できなかった理由、落としたとみられるプロセス（name・pid・parent_chain・domain）。[docs/model.md](model.md) |
 | `kanmon.lock.format` / `packages` / `unpinned` / `malicious` / `hits` / `odd` / `odd_sources` / `odd_total` / `local_proxy` / `unreadable` / `error` / `reason` / `mal_generated` | ロックファイルの照合（`lockfile`、v0.5.12）：形式（npm / pnpm / yarn / uv / poetry / requirements）、読んだパッケージ数、版を固定していない行の数、悪性の一覧に当たったか（L1）と当たった版（生態系・名前・版・OSV の id・全版か）、通常のレジストリ以外の取得元があるか（L2）とその一覧（名前・版・kind（git / url / registry）・host、上限 20 件）と件数、手元の代理の URL が残っているか（L3）、読めなかったか（L4）と理由、照合し直した理由（changed / mal_updated）、照合に使った一覧の作成時刻。`file.path`・`file.size` にロックファイル。[docs/lockfile.md](lockfile.md) |
 | `kanmon.model_alert_active` | 危険（CRITICAL・WARN）と判定したモデルがある間（判定から `[model] alert_days` 日）。M4・M5 の前提（v0.5.11） |
@@ -211,7 +212,8 @@ detections:
 | ID | 内容 | 点 |
 |---|---|---|
 | G1 | guard を使う設定なのに、npm・pnpm・yarn・pip（本体か配下）が `registry.npmjs.org`・`pypi.org`・`files.pythonhosted.org` へ直接つないだ（uv と guard 自身は除く） | +60 |
-| G2 | `~/.npmrc`・pip.conf の取得先が guard 以外に変わった、または guard の行が消えた | +30 |
+| G1u | uv を guard に向けた（`kanmon.guard_uv`）のに、uv の本体か配下が `pypi.org`・`files.pythonhosted.org` へ直接つないだ（v0.5.15） | +60 |
+| G2 | `~/.npmrc`・pip.conf・`uv.toml` の proxy-index の取得先が guard 以外に変わった、または guard の行が消えた | +30 |
 | G3 / G3m | guard が止めた / 止めたのは既知の悪性パッケージ（合わせて critical） | +60 / +40 |
 | G4 | 一時的な素通しが始まった | +30 |
 | G5 | パッケージ情報から既知の悪性の版だけを外した（ほかの版は入れられる） | +30 |

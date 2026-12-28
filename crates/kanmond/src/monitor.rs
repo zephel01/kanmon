@@ -38,6 +38,8 @@ pub struct Monitor {
     ids: IdCache,
     /// 署名の検証の失敗の理由を kanmond.log に残したプロセス（20 件まで）
     sig_logged: std::collections::HashSet<String>,
+    /// 利用者の uv.toml に guard の proxy-index がある（直近の仕込みの走査の結果。G1u の前提）
+    guard_uv: bool,
     store: Store,
     jsonl: JsonlWriter,
     dets: DetectionSet,
@@ -305,6 +307,7 @@ impl Monitor {
             procs: ProcCache::default(),
             ids: IdCache::default(),
             sig_logged: Default::default(),
+            guard_uv: false,
             store,
             jsonl,
             dets,
@@ -388,6 +391,12 @@ impl Monitor {
     }
 
     pub fn run(&mut self) -> Result<()> {
+        // 起動直後（最初の走査の前）も、前回の走査の結果から uv を guard に向けているかを引き継ぐ
+        let snap: Option<Vec<kanmon_core::persist::Item>> =
+            self.store.meta_get("persist.snapshot").ok().flatten().and_then(|s| serde_json::from_str(&s).ok());
+        if let Some(items) = snap {
+            self.guard_uv = guard_uv_of(&items);
+        }
         loop {
             if let Err(e) = self.tick() {
                 logln!("tick エラー: {e:#}");
@@ -869,6 +878,7 @@ impl Monitor {
         e.kanmon.mode = if learning { "learning".into() } else { self.cfg.mode.clone() };
         e.kanmon.learning = learning;
         e.kanmon.guard_active = self.cfg.guard.enabled;
+        e.kanmon.guard_uv = self.cfg.guard.enabled && self.guard_uv;
         // 宛先の名前（DNS 応答・SNI から）
         if let (Some(r), Some(d)) = (s.remote, e.destination.as_mut()) {
             if let Some(n) = self.names.lookup(Some(s.local), r, now_s) {
@@ -1690,6 +1700,8 @@ impl Monitor {
 
     /// 居座りの走査結果を前回と比べ、変化をイベントにする（初回は基準を記録するだけ）
     fn persist_result(&mut self, items: Vec<kanmon_core::persist::Item>) {
+        // uv も guard に向けているか（G1u の前提）。誰かの uv.toml に guard の proxy-index があれば true
+        self.guard_uv = guard_uv_of(&items);
         use kanmon_core::persist;
         let old: Option<Vec<persist::Item>> =
             self.store.meta_get("persist.snapshot").ok().flatten().and_then(|s| serde_json::from_str(&s).ok());
@@ -1749,6 +1761,7 @@ impl Monitor {
         e.kanmon.mode = if learning { "learning".into() } else { self.cfg.mode.clone() };
         e.kanmon.learning = learning;
         e.kanmon.guard_active = self.cfg.guard.enabled;
+        e.kanmon.guard_uv = self.cfg.guard.enabled && self.guard_uv;
         e.kanmon.persist = Some(ev::PersistFacts {
             kind: c.item.kind.clone(),
             change: c.change.clone(),
@@ -1939,6 +1952,7 @@ impl Monitor {
         e.kanmon.mode = if learning { "learning".into() } else { self.cfg.mode.clone() };
         e.kanmon.learning = learning;
         e.kanmon.guard_active = self.cfg.guard.enabled;
+        e.kanmon.guard_uv = self.cfg.guard.enabled && self.guard_uv;
         if let Some(p) = client {
             e.process = p;
         }
@@ -2128,6 +2142,15 @@ fn is_model_host(d: &str) -> bool {
         || suffix("ollama.ai")
         || suffix("ollama.com")
         || d.ends_with(".r2.cloudflarestorage.com")
+}
+
+/// 仕込みの走査の結果に、guard へ向けた uv の proxy-index があるか（G1u の前提）
+fn guard_uv_of(items: &[kanmon_core::persist::Item]) -> bool {
+    items.iter().any(|i| {
+        i.kind == "pkg_registry"
+            && (i.detail.starts_with("proxy-index:kanmon-guard=http://127.0.0.1:")
+                || i.detail.starts_with("proxy-index:kanmon-guard=http://localhost:"))
+    })
 }
 
 #[cfg(test)]

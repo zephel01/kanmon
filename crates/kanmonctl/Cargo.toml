@@ -7,6 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+toml_edit = "0.22"
 kanmon-core = { path = "../kanmon-core" }
 kanmon-net = { path = "../kanmon-net" }
 anyhow.workspace = true

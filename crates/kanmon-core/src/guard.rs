@@ -286,10 +286,46 @@ pub fn pypi_file_version(project: &str, filename: &str) -> Option<String> {
     None
 }
 
+/// PyPI の配布ファイルの置き場（uv の proxy-index の上流の artifact の基点）
+pub const PYPI_FILES_BASE: &str = "https://files.pythonhosted.org/packages/";
+
+/// 索引のファイルの URL をどこへ向け直すか
+#[derive(Debug, Clone, Copy)]
+pub enum FileUrl<'a> {
+    /// pip 向け：`{基点}{project}/{sha256}/{ファイル名}`
+    Guard(&'a str),
+    /// uv の proxy-index 向け：上流の `https://files.pythonhosted.org/packages/<パス>` を `{基点}<パス>` にする。
+    /// uv はこの基点（artifact-base-url）の下の URL を、uv.lock には上流の URL として書く。
+    /// 上流が files.pythonhosted.org でないファイルは向け直せないので消す
+    UvArtifact(&'a str),
+}
+
+/// files.pythonhosted.org の URL から `/packages/` 以降のパスを取り出す（uv の artifact の経路に使う）。
+/// 形の検査：英数字と `._-+/`、`..`・`//`・先頭の `/` は不可、512 文字まで
+pub fn uv_artifact_path(url: &str) -> Option<&str> {
+    let path = url.strip_prefix(PYPI_FILES_BASE)?;
+    valid_artifact_path(path).then_some(path)
+}
+
+/// uv の artifact の経路のパスの形
+pub fn valid_artifact_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 512
+        && !path.starts_with('/')
+        && !path.contains("..")
+        && !path.contains("//")
+        && path.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '/'))
+}
+
 /// PEP 691 の JSON の索引から、止めるファイルを消す。残ったファイルの URL は
 /// `{file_base}{project}/{sha256}/{ファイル名}` に向け直す（取得のときに guard がもう一度判定する）。
 /// 本文の中の metadata（PEP 658・714）の印は外す（代理を通さずに取られないように）
 pub fn filter_pypi(doc: &mut Value, project: &str, mal: &MalDb, p: &Policy, file_base: &str) -> Result<Filtered> {
+    filter_pypi_with(doc, project, mal, p, FileUrl::Guard(file_base))
+}
+
+/// filter_pypi の向け直し先を選べる版
+pub fn filter_pypi_with(doc: &mut Value, project: &str, mal: &MalDb, p: &Policy, to: FileUrl) -> Result<Filtered> {
     let files = doc.get_mut("files").and_then(Value::as_array_mut).ok_or_else(|| anyhow!("files がありません"))?;
     let mut out = Filtered::default();
     let mut kept_versions = std::collections::BTreeSet::new();
@@ -312,11 +348,24 @@ pub fn filter_pypi(doc: &mut Value, project: &str, mal: &MalDb, p: &Policy, file
             removed_versions.entry(ver).or_insert(r);
             return false;
         }
+        let url = match to {
+            FileUrl::Guard(base) => format!("{base}{project}/{sha}/{filename}"),
+            FileUrl::UvArtifact(base) => {
+                match f.get("url").and_then(Value::as_str).and_then(uv_artifact_path) {
+                    Some(path) => format!("{base}{path}"),
+                    None => {
+                        // files.pythonhosted.org 以外（相対の URL 等）は、guard が上流と同じパスで取れない
+                        removed_versions.entry(ver).or_insert(Reason::Malformed);
+                        return false;
+                    }
+                }
+            }
+        };
         if let Some(o) = f.as_object_mut() {
             for k in ["core-metadata", "dist-info-metadata", "data-dist-info-metadata"] {
                 o.remove(k);
             }
-            o.insert("url".into(), Value::String(format!("{file_base}{project}/{sha}/{filename}")));
+            o.insert("url".into(), Value::String(url));
         }
         kept_versions.insert(ver);
         true
@@ -661,6 +710,44 @@ mod tests {
         assert!(html.contains("data-yanked=\"broken\""));
         assert!(!html.contains("files.pythonhosted.org"));
         assert!(filter_pypi(&mut json!({}), "x", &db(), &pol(), "/").is_err());
+    }
+
+    #[test]
+    fn uv_artifact_urls() {
+        assert_eq!(
+            uv_artifact_path("https://files.pythonhosted.org/packages/ab/cd/ef/x-1.0-py3-none-any.whl"),
+            Some("ab/cd/ef/x-1.0-py3-none-any.whl")
+        );
+        for bad in [
+            "https://files.pythonhosted.org/packages/../x.whl",
+            "https://files.pythonhosted.org/packages//x.whl",
+            "https://files.pythonhosted.org/packages/a/b c.whl",
+            "https://files.pythonhosted.org/packages/a/b%2f.whl",
+            "https://evil.example/packages/a/b.whl",
+            "http://files.pythonhosted.org/packages/a/b.whl",
+        ] {
+            assert_eq!(uv_artifact_path(bad), None, "{bad}");
+        }
+        let good = "a".repeat(40);
+        let mut doc = json!({"files": [
+            {"filename": "bad_pkg-0.9-py3-none-any.whl", "url": "https://files.pythonhosted.org/packages/ab/cd/bad_pkg-0.9-py3-none-any.whl",
+             "hashes": {"sha256": good.repeat(2).chars().take(64).collect::<String>()}, "upload-time": "2020-01-01T00:00:00Z", "core-metadata": true},
+            {"filename": "bad_pkg-0.8-py3-none-any.whl", "url": "../../relative/bad_pkg-0.8-py3-none-any.whl",
+             "hashes": {"sha256": "b".repeat(64)}, "upload-time": "2020-01-01T00:00:00Z"},
+        ]});
+        let r = filter_pypi_with(
+            &mut doc,
+            "bad-pkg",
+            &db(),
+            &pol(),
+            FileUrl::UvArtifact("http://127.0.0.1:18873/uv/packages/"),
+        )
+        .unwrap();
+        assert_eq!(r.kept, 1);
+        let f0 = &doc["files"][0];
+        assert_eq!(f0["url"], "http://127.0.0.1:18873/uv/packages/ab/cd/bad_pkg-0.9-py3-none-any.whl");
+        assert!(f0.get("core-metadata").is_none());
+        assert!(r.removed.iter().any(|(v, _)| v == "0.8"));
     }
 
     #[test]

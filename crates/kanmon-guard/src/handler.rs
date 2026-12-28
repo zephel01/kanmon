@@ -6,6 +6,10 @@
 //! - `GET /npm/-/ping`、`POST /npm/-/npm/v1/security/…`（npm audit の問い合わせ）：そのまま中継
 //! - `GET /pypi/simple/<名前>/`：PEP 691 の JSON か PEP 503 の HTML。止めるファイルを消し、URL を代理に向け直す
 //! - `GET /pypi/files/<名前>/<sha256>/<ファイル名>`：索引と突き合わせて判定し、sha256 と照合してから返す
+//! - `GET /uv/simple/<名前>/`：uv の proxy-index 向けの索引（PEP 691 の JSON）。止めるファイルを消し、
+//!   URL を `/uv/packages/<files.pythonhosted.org の /packages/ 以降>` に向け直す（uv.lock には上流の URL が残る）
+//! - `GET /uv/packages/<パス>`：uv の artifact。上流の同じパスのファイルを、索引と突き合わせて判定し、
+//!   sha256 と照合してから返す。ロック済みの版もここで止める（uv は索引を見ずに取りに来ることがある）
 //! - `GET /_kanmon/status`：状態（kanmonctl guard status 用）
 //!
 //! 確かめられないとき（一覧が無い・古い、上流に届かない、ハッシュが合わない）は止める。
@@ -180,7 +184,18 @@ pub fn handle(st: &State, f: &dyn Fetcher, r: &Req) -> Reply {
     if let Some(rest) = r.path.strip_prefix("/pypi/files/") {
         return pypi_file(st, f, rest);
     }
-    Reply::error(404, "このパスは扱いません（/npm/ と /pypi/simple/ を使ってください）")
+    if r.path.starts_with("/uv/") && r.method != "GET" {
+        // uv は大きさを知るために HEAD を送ってくる。405 なら GET に切り替える（uv 0.14 で確認）。
+        // HEAD のために取得と判定をすると二重になるので扱わない
+        return Reply::error(405, "GET だけを扱います");
+    }
+    if let Some(rest) = r.path.strip_prefix("/uv/simple/") {
+        return uv_index(st, f, r, rest.trim_end_matches('/'));
+    }
+    if let Some(rest) = r.path.strip_prefix("/uv/packages/") {
+        return uv_file(st, f, rest);
+    }
+    Reply::error(404, "このパスは扱いません（/npm/・/pypi/simple/・/uv/simple/ を使ってください）")
 }
 
 // ---------------------------------------------------------------- npm
@@ -416,6 +431,129 @@ fn pypi_file(st: &State, f: &dyn Fetcher, rest: &str) -> Reply {
         "file",
         paused,
         ctype,
+    )
+}
+
+// ---------------------------------------------------------------- uv（proxy-index）
+
+fn uv_index(st: &State, f: &dyn Fetcher, r: &Req, raw: &str) -> Reply {
+    let Some(name) = unescape(raw) else { return Reply::error(400, "名前の形が正しくありません") };
+    if name.is_empty() {
+        return Reply::error(404, "全体の索引は扱いません（個別のプロジェクトを指定してください）");
+    }
+    if !guard::valid_pypi_name(&name) {
+        return Reply::error(400, "名前の形が正しくありません");
+    }
+    let project = normalize(Eco::Pypi, &name);
+    let (p, db) = match ready(st) {
+        Ok(x) => x,
+        Err(m) => return unverifiable(Eco::Pypi, &project, None, "meta", &m),
+    };
+    let doc = match st.pypi_doc(f, &project) {
+        Ok(Some(d)) => d,
+        Ok(None) => return Reply::error(404, "見つかりません"),
+        Err(e) => return unverifiable(Eco::Pypi, &project, None, "meta", &format!("上流に届きません: {e:#}")),
+    };
+    let base = format!("http://{}/uv/packages/", r.host);
+    let mut d = (*doc).clone();
+    let res = match guard::filter_pypi_with(&mut d, &project, &db, &p, guard::FileUrl::UvArtifact(&base)) {
+        Ok(x) => x,
+        Err(e) => return unverifiable(Eco::Pypi, &project, None, "meta", &format!("索引を読めません: {e}")),
+    };
+    annotate(&mut d, "_kanmon_guard", &res.removed);
+    // uv は JSON（PEP 691）を求める。HTML は返さない
+    let mut rep =
+        Reply { status: 200, ctype: PYPI_JSON, body: Body::Bytes(d.to_string().into_bytes()), decisions: vec![] };
+    if res.kept == 0 && !res.removed.is_empty() {
+        rep.decisions.push(all_removed(Eco::Pypi, &project, &res.removed));
+    } else {
+        rep.decisions = filtered(Eco::Pypi, &project, &res.removed, "索引");
+    }
+    rep.decisions.truncate(20);
+    rep
+}
+
+/// ファイル名から、索引を引くプロジェクト名の候補を出す（多くて 4 つ）。
+/// wheel は最初の `-` の前。sdist は名前に `-` を含みうるので、`-` の位置ごとに前の部分を候補にする
+fn uv_project_candidates(filename: &str) -> Vec<String> {
+    let mut out = vec![];
+    let stem = filename.strip_suffix(".whl").unwrap_or(filename);
+    for (i, c) in stem.char_indices() {
+        if c == '-' && i > 0 {
+            let n = normalize(Eco::Pypi, &stem[..i]);
+            if guard::valid_pypi_name(&n) && !out.contains(&n) {
+                out.push(n);
+            }
+            if filename.ends_with(".whl") || out.len() >= 4 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn uv_file(st: &State, f: &dyn Fetcher, path: &str) -> Reply {
+    if !guard::valid_artifact_path(path) {
+        return Reply::error(400, "パスの形が正しくありません");
+    }
+    let upstream = format!("{}{path}", guard::PYPI_FILES_BASE);
+    let filename = path.rsplit('/').next().unwrap_or("");
+    let cands = uv_project_candidates(filename);
+    if cands.is_empty() {
+        return blocked(Eco::Pypi, filename, None, "file", &Reason::Malformed);
+    }
+    let (p, db) = match ready(st) {
+        Ok(x) => x,
+        Err(m) => return unverifiable(Eco::Pypi, &cands[0], None, "file", &m),
+    };
+    // 索引に「同じ URL」で載っているファイルだけを取る（ファイル名とハッシュは索引のものを使う）
+    let mut found = None;
+    for project in &cands {
+        let doc = match st.pypi_doc(f, project) {
+            Ok(Some(d)) => d,
+            Ok(None) => continue,
+            Err(e) => return unverifiable(Eco::Pypi, project, None, "file", &format!("上流に届きません: {e:#}")),
+        };
+        let hit = doc.get("files").and_then(Value::as_array).and_then(|fs| {
+            fs.iter().find(|x| x.get("url").and_then(Value::as_str) == Some(upstream.as_str())).cloned()
+        });
+        if let Some(e) = hit {
+            found = Some((project.clone(), e));
+            break;
+        }
+    }
+    let Some((project, entry)) = found else { return Reply::error(404, "索引にないファイルです") };
+    if entry.get("filename").and_then(Value::as_str) != Some(filename) {
+        return blocked(Eco::Pypi, &project, None, "file", &Reason::Malformed);
+    }
+    let Some(sha) = entry
+        .get("hashes")
+        .and_then(|h| h.get("sha256"))
+        .and_then(Value::as_str)
+        .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase)
+    else {
+        return unverifiable(Eco::Pypi, &project, None, "file", "索引に sha256 がありません");
+    };
+    let Some(ver) = guard::pypi_file_version(&project, filename) else {
+        return blocked(Eco::Pypi, &project, None, "file", &Reason::Malformed);
+    };
+    let published = entry.get("upload-time").and_then(Value::as_str).and_then(guard::parse_time);
+    if let Some(r) = guard::judge(&db, Eco::Pypi, &project, &ver, published, &p) {
+        return blocked(Eco::Pypi, &project, Some(&ver), "file", &r);
+    }
+    let paused = st.paused();
+    fetch_verified(
+        st,
+        f,
+        Eco::Pypi,
+        &project,
+        &ver,
+        &upstream,
+        Digest::Sha256Hex(sha),
+        "file",
+        paused,
+        "application/octet-stream",
     )
 }
 
@@ -707,6 +845,64 @@ mod tests {
         assert_eq!(handle(&st, &f, &req(&p3)).status, 404);
         assert_eq!(handle(&st, &f, &req("/pypi/simple/")).status, 404);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn uv_paths() {
+        let d = std::env::temp_dir().join(format!("kg-uv-{}", std::process::id()));
+        let st = state(&d);
+        let sha = |b: &[u8]| sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let up = |f: &str| format!("https://files.pythonhosted.org/packages/ab/cd/{f}");
+        let idx = json!({"meta": {"api-version": "1.1"}, "name": "bad-pkg", "files": [
+            {"filename": "bad_pkg-0.9-py3-none-any.whl", "url": up("bad_pkg-0.9-py3-none-any.whl"),
+             "hashes": {"sha256": sha(b"wheel")}, "upload-time": "2025-01-01T00:00:00Z"},
+            {"filename": "bad_pkg-1.0-py3-none-any.whl", "url": up("bad_pkg-1.0-py3-none-any.whl"),
+             "hashes": {"sha256": sha(b"evil")}, "upload-time": "2025-01-01T00:00:00Z"},
+            {"filename": "bad-pkg-0.8.tar.gz", "url": up("bad-pkg-0.8.tar.gz"),
+             "hashes": {"sha256": sha(b"sdist")}, "upload-time": "2025-01-01T00:00:00Z"},
+            {"filename": "bad_pkg-0.7-py3-none-any.whl", "url": up("bad_pkg-0.7-py3-none-any.whl"),
+             "hashes": {"sha256": sha(b"wheel07")}, "upload-time": "2025-01-01T00:00:00Z"}
+        ]});
+        let mut m = HashMap::new();
+        m.insert("https://pypi.org/simple/bad-pkg/".to_string(), idx.to_string().into_bytes());
+        m.insert(up("bad_pkg-0.9-py3-none-any.whl"), b"wheel".to_vec());
+        m.insert(up("bad_pkg-1.0-py3-none-any.whl"), b"evil".to_vec());
+        m.insert(up("bad-pkg-0.8.tar.gz"), b"sdist".to_vec());
+        m.insert(up("bad_pkg-0.7-py3-none-any.whl"), b"tampered".to_vec());
+        let f = Fake { m, calls: Mutex::new(vec![]) };
+        // 索引：悪性の 1.0 を消し、URL を /uv/packages/<上流と同じパス> に
+        let mut r = handle(&st, &f, &req("/uv/simple/Bad_Pkg/"));
+        assert_eq!((r.status, r.ctype), (200, PYPI_JSON));
+        let v: Value = serde_json::from_slice(&body(&mut r)).unwrap();
+        let urls: Vec<&str> = v["files"].as_array().unwrap().iter().map(|x| x["url"].as_str().unwrap()).collect();
+        assert_eq!(urls.len(), 3);
+        assert!(urls.contains(&"http://127.0.0.1:18873/uv/packages/ab/cd/bad_pkg-0.9-py3-none-any.whl"));
+        // artifact：上流の同じパスを取り、sha256 と照合して返す（wheel と、名前に - を含む sdist）
+        let mut r = handle(&st, &f, &req("/uv/packages/ab/cd/bad_pkg-0.9-py3-none-any.whl"));
+        assert_eq!((r.status, body(&mut r)), (200, b"wheel".to_vec()));
+        let mut r = handle(&st, &f, &req("/uv/packages/ab/cd/bad-pkg-0.8.tar.gz"));
+        assert_eq!((r.status, body(&mut r)), (200, b"sdist".to_vec()));
+        // ロック済みの悪性の版（索引を通らずに来る）も止める
+        let r = handle(&st, &f, &req("/uv/packages/ab/cd/bad_pkg-1.0-py3-none-any.whl"));
+        assert_eq!((r.status, r.decisions[0].reason.as_str()), (403, "malicious"));
+        // 中身の差し替えはハッシュで止める
+        assert_eq!(handle(&st, &f, &req("/uv/packages/ab/cd/bad_pkg-0.7-py3-none-any.whl")).status, 502);
+        // 索引に無いパス・形の悪いパス・HEAD
+        assert_eq!(handle(&st, &f, &req("/uv/packages/zz/bad_pkg-0.9-py3-none-any.whl")).status, 404);
+        assert_eq!(handle(&st, &f, &req("/uv/packages/ab//bad_pkg-0.9-py3-none-any.whl")).status, 400);
+        assert_eq!(handle(&st, &f, &req("/uv/packages/ab/%2e%2e/x.whl")).status, 400);
+        assert_eq!(
+            handle(&st, &f, &Req { method: "HEAD", ..req("/uv/packages/ab/cd/bad_pkg-0.9-py3-none-any.whl") }).status,
+            405
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn uv_candidates() {
+        assert_eq!(uv_project_candidates("bad_pkg-1.0-py3-none-any.whl"), vec!["bad-pkg"]);
+        assert_eq!(uv_project_candidates("zope-interface-5.0.tar.gz"), vec!["zope", "zope-interface"]);
+        assert!(uv_project_candidates("x.whl").is_empty());
     }
 
     #[test]

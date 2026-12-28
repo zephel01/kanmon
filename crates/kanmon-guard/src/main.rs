@@ -118,7 +118,7 @@ fn serve_one(st: &State, f: &dyn kanmon_net::Fetcher, ev: &events::Sender, mut r
     let port = rq.remote_addr().map(|a| a.port());
     // 判定の前に、新しい接続を kanmond に知らせる（頼んだプロセスが動いているうちに探してもらう）
     if let Some(p) = port {
-        if (path.starts_with("/npm/") || path.starts_with("/pypi/")) && first_seen(p) {
+        if (path.starts_with("/npm/") || path.starts_with("/pypi/") || path.starts_with("/uv/")) && first_seen(p) {
             ev.announce(p, st.now());
         }
     }

@@ -173,7 +173,7 @@ detections:
         - { field: process.parent_chain, op: in, value: [npm, pip, pip3, uv, cargo] }
         - { field: process.name, op: in, value: [sh, bash, curl, wget] }
 ```
-同梱ルールは 125 件です。一般的な手口（S1〜S18）、開発者を狙う手口（D1〜D12：遠隔操作ソフト、トンネル、開発サーバーの公開、パッケージ導入時の通信、持ち出し先のサービス、AI CLI の非公式な宛先、ブロックチェーンの RPC など）、DNS の改ざん（N1〜N6：hosts の書き換え、DNS サーバーの変更、DoH での照合など）、送信量（V1〜V9）、居座り（P1〜P7・PW）、仕込みと送信の結び付け（C1・C2）、いつもの形との違い（A1〜A5）、宛先の回線の種類（R1・R2）、パッケージの更新の検査（I1〜I26・IC1〜IC6）、kanmon guard（G1〜G5）、モデルの検査（M1〜M5）、ロックファイルの照合（L1〜L4）を含みます。書き方と、ルールから参照できるフィールドは [docs/detections.md](docs/detections.md) にあります。
+同梱ルールは 128 件です。一般的な手口（S1〜S18）、開発者を狙う手口（D1〜D12：遠隔操作ソフト、トンネル、開発サーバーの公開、パッケージ導入時の通信、持ち出し先のサービス、AI CLI の非公式な宛先、ブロックチェーンの RPC など）、DNS の改ざん（N1〜N6：hosts の書き換え、DNS サーバーの変更、DoH での照合など）、送信量（V1〜V9）、居座り（P1〜P7・PW）、仕込みと送信の結び付け（C1・C2）、いつもの形との違い（A1〜A5）、宛先の回線の種類（R1・R2）、パッケージの更新の検査（I1〜I26・IC1〜IC6）、kanmon guard（G1〜G5・G1u）、モデルの検査（M1〜M5）、ロックファイルの照合（L1〜L4）を含みます。書き方と、ルールから参照できるフィールドは [docs/detections.md](docs/detections.md) にあります。
 
 ## Python の起動の仕掛け（.pth）を確かめる
 2026 年 11 月の agent-framework（PyPI）のように、`.pth` に 1 行足すだけで Python の起動のたびにコードが動きます。手元の `.pth` は次で一覧にできます（読むだけ）。
@@ -203,7 +203,7 @@ kanmonctl guard status           # 動いているか、一覧の件数、自分
 sudo kanmonctl guard pause 15m   # 急ぐときの一時的な素通し（最長 60 分。悪性の一覧とハッシュは見続ける）
 kanmonctl guard remove           # 前の値に戻す
 ```
-guard はパッケージ情報から止める版を消し、`latest` を残った版に付け替えます。ロックファイルで版が固定されていても、tarball・配布ファイルを渡す前にもう一度判定し、レジストリの記録したハッシュと照合します。ロックファイルの取得先は `registry.npmjs.org` のまま残ります。止めたもの（G3・G3m）、悪性の版を外したもの（G5）、素通し（G4）は通知と履歴に出ます。kanmond の設定で `[guard] enabled = true` にすると、guard を通らずにレジストリへ直接つないだとき（G1）と、取得先の設定が変わったとき（G2）も知らせます。uv はまだ対象外です（v0.5.15 で予定。uv.lock に guard の URL が残る問題を、uv の proxy-index で避ける）。詳しくは [docs/guard.md](docs/guard.md)。
+guard はパッケージ情報から止める版を消し、`latest` を残った版に付け替えます。ロックファイルで版が固定されていても、tarball・配布ファイルを渡す前にもう一度判定し、レジストリの記録したハッシュと照合します。ロックファイルの取得先は `registry.npmjs.org` のまま残ります。止めたもの（G3・G3m）、悪性の版を外したもの（G5）、素通し（G4）は通知と履歴に出ます。kanmond の設定で `[guard] enabled = true` にすると、guard を通らずにレジストリへ直接つないだとき（G1）と、取得先の設定が変わったとき（G2）も知らせます。uv は `kanmonctl guard setup --uv` で対象にできます（v0.5.15、試験的。uv の proxy-index を使い、uv.lock には元の URL が残ります。uv 0.14 で確認）。詳しくは [docs/guard.md](docs/guard.md)。
 
 ## ローカル LLM のモデルを調べる
 ```bash
@@ -278,7 +278,7 @@ sudo kanmonctl export --hours 24 > shared.jsonl  # 伏せたログ。--domains m
 - [x] ロックファイルの照合（package-lock・pnpm-lock・yarn.lock・uv.lock・poetry.lock・requirements。一覧の更新で照合し直す）
 - [x] 試してから入れる（`kanmonctl try`：ネットワークを切ったコンテナで導入を試す。npm・pip・uv）
 - [x] 悪性の一覧とロックファイルの照合を RubyGems・Go・crates.io・Packagist に広げる（v0.5.14）
-- [ ] uv も kanmon guard の対象にする（v0.5.15 予定）
+- [x] uv も kanmon guard の対象にする（v0.5.15、試験的。`guard setup --uv`）
 - [ ] AI エージェントのスキル・MCP サーバー：一覧の作成、更新ごとの検査（agent-files-audit を呼ぶ）、MCP サーバーの通信と子プロセスの検知（v0.5.16 予定）
 - [ ] エディタの拡張機能（VS Code・Cursor・Open VSX）：入っている拡張と公開の削除・悪性の一覧の照合（v0.5.17 予定）
 - [ ] Web サーバー向けのルール（PHP・WordPress）：Web サーバーのプロセスからのシェルの起動・見慣れない宛先・公開フォルダへの新しい .php（v0.5.18 予定）

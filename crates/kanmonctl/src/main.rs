@@ -102,6 +102,9 @@ enum GuardCmd {
         /// pip だけ
         #[arg(long)]
         pip_only: bool,
+        /// uv も向ける（uv.toml に proxy-index を書く。プレビュー機能を使うので試験的。uv 0.14 で確認）
+        #[arg(long)]
+        uv: bool,
         /// 書き換えずに、書き換えた後の中身を表示する
         #[arg(long)]
         dry_run: bool,
@@ -720,8 +723,8 @@ fn main() -> Result<()> {
         }
         Cmd::Guard { cmd } => {
             let code = match cmd {
-                GuardCmd::Setup { port, npm_only, pip_only, dry_run } => {
-                    guardcmd::run_setup(port, !pip_only, !npm_only, dry_run)
+                GuardCmd::Setup { port, npm_only, pip_only, uv, dry_run } => {
+                    guardcmd::run_setup(port, !pip_only, !npm_only, uv, dry_run)
                 }
                 GuardCmd::Remove => guardcmd::run_remove(),
                 GuardCmd::Status { port } => guardcmd::run_status(port),

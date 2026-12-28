@@ -496,6 +496,9 @@ pub struct KanmonInfo {
     /// kanmon guard を使う設定（kanmond の `[guard] enabled`）。迂回（G1）・設定の改ざん（G2）の前提。v0.5.10
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub guard_active: bool,
+    /// uv も guard に向けている（利用者の uv.toml に guard の proxy-index がある。G1u の前提）。v0.5.15
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guard_uv: bool,
     /// kanmon guard の判定（`network.kind = package` / `guard`）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard: Option<GuardFacts>,
