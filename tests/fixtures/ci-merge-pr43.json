@@ -1,0 +1,20 @@
+{
+ "sha": "146849e21860a8bdef0f40ae8e2d06b9ace81988",
+ "pulls": [
+  {
+   "number": 43,
+   "merge_commit_sha": "146849e21860a8bdef0f40ae8e2d06b9ace81988",
+   "head": {
+    "sha": "2e222bd471c54e616684fc85c30c61ab198a35c6"
+   }
+  }
+ ],
+ "check_runs": [
+  {
+   "id": 161890223667,
+   "name": "macos",
+   "status": "completed",
+   "conclusion": "success"
+  }
+ ]
+}
