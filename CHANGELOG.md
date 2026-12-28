@@ -6,7 +6,11 @@
 
 ## [Unreleased]
 ### 修正
-- macOS のメニューバーアプリ（Kanmon.app）のアイコンが、しばらくすると消えることがあった。ウィンドウを開いていないため、macOS の自動終了（Automatic Termination）で閉じられていた。自動終了と突然終了を止め（`Info.plist` と起動時の両方）、異常終了したときは launchd が起動し直すようにした（`KeepAlive`。メニューの「終了」では起動し直さない）。反映には `macos/build-app.sh && macos/install-app.sh` で入れ直す
+- macOS のメニューバーアプリ（Kanmon.app）が終わってしまうと、次のログインまでアイコンが消えたままになっていた（終わった原因は特定できていない）
+  - LaunchAgent を `KeepAlive` にし、理由にかかわらず 30 秒あけて起動し直すようにした
+  - メニューの「終了」は、launchd の登録を外してから閉じる（次のログインまで起動しない。今までと同じ）
+  - ウィンドウを開いていないアプリが macOS の自動終了の対象にならないよう、自動終了と突然終了も止めた（`Info.plist` と起動時の両方）
+  - 反映には `macos/build-app.sh && macos/install-app.sh` で入れ直す
 
 ## [0.5.15] - 2026-12-28
 ### 追加
