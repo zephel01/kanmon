@@ -21,11 +21,18 @@ permissions:
 jobs:
   # 文書（.md・docs/）だけの変更か。文書だけなら macOS のジョブを if で飛ばす（飛ばしたジョブは成功扱い）。
   # paths-ignore は使わない（必須のチェックが Pending のまま残り、マージできなくなるため）
+  # main への push（マージ）では、PR の CI で macOS が通っていて中身が同じなら、Mac をもう一度取りに行かない
+  # （.github/scripts/mac_verified.py。判定できないときは動かす）
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
     outputs:
       code: ${{ steps.d.outputs.code }}
+      mac_verified: ${{ steps.v.outputs.mac_verified }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,6 +43,13 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BEFORE: ${{ github.event.before }}
         run: bash .github/scripts/changes.sh
+      - id: v
+        if: ${{ github.event_name == 'push' && steps.d.outputs.code == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: python3 .github/scripts/mac_verified.py
 
   linux:
     runs-on: ubuntu-latest
@@ -56,8 +70,10 @@ jobs:
           shellcheck -x -S warning packaging/launchd-lib.sh packaging/install-macos.sh packaging/install-linux.sh packaging/build-check.sh macos/install-app.sh tests/harness/launchd_lib_test.sh tests/harness/build_check_test.sh .github/scripts/changes.sh .github/scripts/fake-cc.sh
           tests/harness/launchd_lib_test.sh
           tests/harness/build_check_test.sh
-      - name: ci の再実行の判定（ci_retry.py）
-        run: python3 .github/scripts/ci_retry_test.py
+      - name: ci の再実行の判定（ci_retry.py）と、マージ後の macOS を飛ばす判定（mac_verified.py）
+        run: |
+          python3 .github/scripts/ci_retry_test.py
+          python3 .github/scripts/mac_verified_test.py
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # macOS 専用のコード（#[cfg(target_os = "macos")]）の型と書き方を、Mac を待たずに Linux で調べる。
@@ -132,7 +148,7 @@ jobs:
   # macOS は 1 つのジョブにまとめ、Linux が通ってから 1 回だけ Mac を取りに行く（Rust のテスト → Kanmon.app）
   macos:
     needs: [changes, linux]
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.mac_verified != 'true' }}
     runs-on: ${{ inputs.macos || 'macos-latest' }}
     timeout-minutes: 45
     steps:
