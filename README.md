@@ -29,7 +29,7 @@ kanmon は端末から出入りする通信を 1 本ずつ調べて、次の 2 �
 </p>
 
 > [!NOTE]
-> 今の版（v0.5）は、通信については**監視と通知だけ**で、遮断はまだしません。パッケージの取得だけは、kanmon guard を使うと入れる前に止められます（npm・pip）。
+> 今の版（v0.5）は、通信については**監視と通知だけ**で、遮断はまだしません。パッケージの取得だけは、kanmon guard を使うと入れる前に止められます（npm・pip。uv は試験的）。
 
 ## 特徴
 - 🔍 **プロセス単位で見る**：通信ごとに、実行ファイル・署名（Apple / Developer ID / ad-hoc / 未署名）・所有パッケージ・SHA-256・親プロセスの列を記録します
@@ -40,7 +40,7 @@ kanmon は端末から出入りする通信を 1 本ずつ調べて、次の 2 �
 - 📈 **いつもの形との違い**：プロセスごとに「いつも使う宛先・時間帯・起動する子・送信量」を覚え、形が安定しているのに違う動きをしたときに点数を付けます。毎日新しい宛先へ行くブラウザなどは対象にしないので、「初めての宛先」だけで判定するより誤検知が少なくなります
 - 🛰️ **宛先の回線の種類**：宛先の AS を手元のデータで引き、クラウド・CDN・住宅用回線を見分けます。ブラウザ以外が住宅用回線（踏み台にされた PC など）へ直接つなぐ、名前を引かずに IP へ直結する、いつもと違う AS へつなぐ、といった形に点数を付けます。国は記録するだけで判定には使いません。データは週 1 回、[kanmon-data](https://github.com/zephel01/kanmon-data) から取ります（元データは iptoasn.com）
 - ☠️ **既知の悪性パッケージとの照合**：OpenSSF Malicious Packages（npm・PyPI・RubyGems・Go・crates.io・Packagist）の一覧を毎日 kanmon-data から取り、署名を確かめて手元に置きます。`kanmonctl inspect` は一覧に載る版を取得もダウンロードもせずに critical にし、`kanmonctl mal check` で照合だけもできます。パッケージの名前を外に送りません
-- 🚧 **入れる前に止める（kanmon guard）**：手元で動くレジストリの代理（127.0.0.1 だけ）に npm・pip を向けると、既知の悪性パッケージと公開直後（既定 3 日）の版を、入れる前に止めます。確かめられないときも止めます。TLS は開かず、独自の証明書もシステム拡張も入れません。判定は手元で行い、誰が頼んだか（Claude Code・Codex の配下の npm 等）まで記録します。guard を通らずにレジストリへ直接つないだら知らせます
+- 🚧 **入れる前に止める（kanmon guard）**：手元で動くレジストリの代理（127.0.0.1 だけ）に npm・pip・uv（uv は試験的）を向けると、既知の悪性パッケージと公開直後（既定 3 日）の版を、入れる前に止めます。確かめられないときも止めます。TLS は開かず、独自の証明書もシステム拡張も入れません。判定は手元で行い、誰が頼んだか（Claude Code・Codex の配下の npm 等）まで記録します。guard を通らずにレジストリへ直接つないだら知らせます
 - 🧠 **ローカル LLM のモデルの検査**：Hugging Face のキャッシュ・Ollama・LM Studio に新しいモデルが増えたら、ファイルの持ち主のユーザーで [hf-model-audit](https://github.com/zephel01/hf-model-audit) に調べさせ、末尾に隠された実行ファイルやテンプレートに仕込まれた指示を知らせます。危険なモデルがある間は、モデルの実行環境やエージェントの配下の通信の点数を上げます
 - 🧪 **試してから入れる（kanmonctl try）**：npm・pip・uv の導入を、ネットワークを切ったコンテナ（OrbStack・Docker・Podman）の中で一度試し、外への接続・認証情報の置き場（おとりの偽物を置く）の読み込み・通信のコマンド・導入時のスクリプトを記録して、危険 / 要確認 / OK を出します。OK なら同じロックファイルで手元に入れます
 - 🔒 **ロックファイルの照合**：作業フォルダの package-lock・pnpm-lock・yarn.lock・uv.lock・poetry.lock・requirements.txt・Gemfile.lock・go.sum・Cargo.lock・composer.lock を見張り、固定された版を既知の悪性パッケージの一覧と照合します。一覧は毎日更新されるので、入れた時点では無害だった版が後から悪性と分かったときも知らせます。git や別のホストからの取得、guard の URL の残りも拾います。読むだけで、ネットワークにも出ません
@@ -142,7 +142,7 @@ flowchart LR
   MS --> LC
   LF[("作業フォルダの<br/>ロックファイル<br/>10 形式")] -. "読むだけ・一覧の更新で照合し直す" .-> F
   MS --> F
-  PM["npm・pip"] --> GD["kanmon guard<br/>レジストリの代理<br/>127.0.0.1 だけ・専用ユーザー"]
+  PM["npm・pip・uv"] --> GD["kanmon guard<br/>レジストリの代理<br/>127.0.0.1 だけ・専用ユーザー"]
   MS --> GD
   GD -- "判定と送信元ポート" --> F
   TR -- "取得は手元で・スクリプトは動かさない" --> PM
@@ -196,7 +196,7 @@ kanmonctl mal status                             # 件数・作成日時・署�
 ```
 指定した版と 1 つ前の版をレジストリ（PyPI・npm）から取り、ハッシュを照合してから、増えた部分だけを読みます。終了コードは warn で 2、critical で 3 なので、CI や更新の前の確認に使えます。一覧は kanmond が毎日取り、署名を確かめてから置きます（[docs/mal-data.md](docs/mal-data.md)）。1 つの特徴だけでは点数は低く、「勝手に動く仕掛け＋外への送り先」のような組み合わせで重くなります。詳しくは [docs/inspect.md](docs/inspect.md)。
 
-## npm・pip を入れる前に止める（kanmon guard）
+## npm・pip・uv を入れる前に止める（kanmon guard）
 ```bash
 kanmonctl guard setup            # 自分の ~/.npmrc と pip.conf を guard（127.0.0.1:18873）に向ける。sudo なしで
 kanmonctl guard status           # 動いているか、一覧の件数、自分の設定
@@ -259,7 +259,7 @@ sudo kanmonctl export --hours 24 > shared.jsonl  # 伏せたログ。--domains m
 | [docs/model.md](docs/model.md) | ローカル LLM のモデルの検査（hf-model-audit を呼ぶ）の使い方・仕組み |
 | [docs/try.md](docs/try.md) | 試してから入れる（`kanmonctl try`）の使い方・仕組み・判定・限界 |
 | [docs/lockfile.md](docs/lockfile.md) | ロックファイルの照合（`kanmonctl lock`・kanmond の見張り）の使い方・仕組み・対象 |
-| [docs/guard.md](docs/guard.md) | kanmon guard（npm・pip を入れる前に止める）の使い方・仕組み・対象外 |
+| [docs/guard.md](docs/guard.md) | kanmon guard（npm・pip・uv を入れる前に止める）の使い方・仕組み・対象外 |
 | [docs/mal-data.md](docs/mal-data.md) | 既知の悪性パッケージの一覧の作り方・配り方・署名の鍵 |
 | [docs/design-v1.md](docs/design-v1.md) | 設計書（脅威モデル・アーキテクチャ・ロードマップ） |
 | [CHANGELOG.md](CHANGELOG.md) | 変更履歴 |

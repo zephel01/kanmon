@@ -30,7 +30,7 @@ It then alerts you on suspicious traffic and **explains why** it flagged it. Det
 </p>
 
 > [!NOTE]
-> The current release (v0.5) **observes and alerts only** for network traffic; it does not block connections yet. Package downloads are the exception: with kanmon guard, npm and pip installs can be stopped before they happen.
+> The current release (v0.5) **observes and alerts only** for network traffic; it does not block connections yet. Package downloads are the exception: with kanmon guard, npm and pip installs (and uv, experimental) can be stopped before they happen.
 > Documentation beyond this page is currently in Japanese.
 
 ## Features
@@ -41,7 +41,7 @@ It then alerts you on suspicious traffic and **explains why** it flagged it. Det
 - 📈 **Deviation from each process's usual pattern**: kanmon learns, per process, the destinations, hours, child processes and upload volume it usually has, and scores a process only when its pattern has been stable and it suddenly does something different. Browsers and other processes that visit new places every day are left out, so this is far quieter than flagging every first-seen destination
 - 🛰️ **Destination network type**: kanmon looks up the destination's AS locally and tells cloud, CDN and residential networks apart. It scores non-browser processes connecting straight to residential IPs (such as hijacked home PCs used as proxies), connecting to bare IPs without a name lookup, or reaching an AS they have never used. The country is recorded but not used for scoring. The data is fetched weekly from [kanmon-data](https://github.com/zephel01/kanmon-data) (source: iptoasn.com)
 - ☠️ **Known malicious packages**: kanmon fetches the OpenSSF Malicious Packages list (npm, PyPI, RubyGems, Go, crates.io and Packagist) daily from kanmon-data, checks its signature and keeps it locally. `kanmonctl inspect` marks a listed version critical without fetching or downloading it, and `kanmonctl mal check` checks names only. Package names are never sent anywhere
-- 🚧 **Stop it before install (kanmon guard)**: point npm and pip at a local registry proxy (127.0.0.1 only) and it stops known-malicious packages and freshly published versions (3 days by default) before they are installed. It also stops anything it cannot verify. It does not open TLS and installs no custom certificate or system extension. Decisions are made locally and record who asked (for example npm run by Claude Code or Codex). Connecting to the registry directly, bypassing the guard, is reported
+- 🚧 **Stop it before install (kanmon guard)**: point npm, pip and uv (experimental) at a local registry proxy (127.0.0.1 only) and it stops known-malicious packages and freshly published versions (3 days by default) before they are installed. It also stops anything it cannot verify. It does not open TLS and installs no custom certificate or system extension. Decisions are made locally and record who asked (for example npm run by Claude Code or Codex). Connecting to the registry directly, bypassing the guard, is reported
 - 🧠 **Local LLM model checks**: when new models appear in the Hugging Face cache, Ollama or LM Studio, kanmon has [hf-model-audit](https://github.com/zephel01/hf-model-audit) scan them as the file's owner and reports hidden executables at the end of the file or instructions planted in the chat template. While a dangerous model is present, network activity under model runtimes and AI agents scores higher
 - 🔬 **Package update inspection**: `kanmonctl inspect pypi:name==version` diffs a release against the previous one and looks for what stealers tend to add (`.pth` startup hooks, install scripts, environment harvesting, credential paths, hidden URLs, blockchain RPC endpoints, …). Nothing is executed or unpacked to disk
 - 🧪 **Try before you install (kanmonctl try)**: runs an npm, pip or uv install once inside a network-less container (OrbStack, Docker or Podman), records outbound connection attempts, reads of credential locations (seeded with fake decoys), network tools and install scripts, and reports danger / review / OK. If it is OK, install for real with the same lockfile
@@ -136,7 +136,7 @@ flowchart LR
   MS --> LC
   LF[("Lockfiles in<br/>work folders<br/>10 formats")] -. "read only, re-checked on list updates" .-> F
   MS --> F
-  PM["npm, pip"] --> GD["kanmon guard<br/>registry proxy<br/>127.0.0.1 only, own user"]
+  PM["npm, pip, uv"] --> GD["kanmon guard<br/>registry proxy<br/>127.0.0.1 only, own user"]
   MS --> GD
   GD -- "decision and source port" --> F
   TR -- "fetch locally, no scripts run" --> PM
@@ -190,7 +190,7 @@ kanmonctl mal status                                       # count, build time, 
 ```
 It downloads the given version and the previous one from the registry (PyPI or npm), verifies their hashes, and reads only what was added. Exit code is 2 for warn and 3 for critical, so it can gate CI or an update. kanmond fetches the list daily and checks its signature before storing it ([docs/mal-data.md](docs/mal-data.md), Japanese). A single trait scores low; combinations such as "runs automatically + sends somewhere" score high. Details (Japanese): [docs/inspect.md](docs/inspect.md).
 
-## Stop npm and pip installs before they happen (kanmon guard)
+## Stop npm, pip and uv installs before they happen (kanmon guard)
 ```bash
 kanmonctl guard setup            # point your ~/.npmrc and pip.conf at the guard (127.0.0.1:18873); no sudo
 kanmonctl guard status           # running?, list size, your settings
