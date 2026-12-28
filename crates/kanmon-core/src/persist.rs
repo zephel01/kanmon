@@ -13,7 +13,7 @@
 //! | `git_hook` | `.git/hooks/*`（`.sample` 以外） |
 //! | `autostart` | LaunchAgents / LaunchDaemons / systemd のユニット |
 //! | `rc_pipe` | シェルの rc にある `curl … | sh` 型の行 |
-//! | `pkg_registry` | `~/.npmrc` の `registry=`・`pip.conf` の `index-url`（kanmon guard を外されていないか。v0.5.10） |
+//! | `pkg_registry` | `~/.npmrc` の `registry=`・`pip.conf` の `index-url`・uv の `uv.toml` の `[[proxy-index]]`（kanmon guard を外されていないか。v0.5.10、uv は v0.5.15） |
 //!
 //! 走査の対象（どのディレクトリを見るか）は呼び出し側が決める。ここは読む・比べるだけ。
 
@@ -582,9 +582,24 @@ pub fn registry_lines(text: &str) -> Vec<String> {
     v
 }
 
+/// uv の `uv.toml` の `[[proxy-index]]` を `proxy-index:<名前>=<url>` の形で返す（v0.5.15）。
+/// ふつうの索引（`[[index]]`）は見ない（guard を使わない人の変更で G2 が出ないように）
+pub fn uv_registry_lines(text: &str) -> Vec<String> {
+    let Ok(v) = text.parse::<toml::Table>() else { return vec![] };
+    let Some(arr) = v.get("proxy-index").and_then(|x| x.as_array()) else { return vec![] };
+    arr.iter()
+        .filter_map(|t| {
+            let name = t.get("name")?.as_str()?;
+            let url = t.get("url")?.as_str()?;
+            (!url.contains(char::is_whitespace) && !name.contains(char::is_whitespace))
+                .then(|| clip(&format!("proxy-index:{name}={url}"), 300))
+        })
+        .collect()
+}
+
 /// パッケージの取得先の設定ファイル（ホームからの相対パス）
 pub fn registry_files(os: &str) -> Vec<&'static str> {
-    let mut v = vec![".npmrc", ".config/pip/pip.conf", ".pip/pip.conf"];
+    let mut v = vec![".npmrc", ".config/pip/pip.conf", ".pip/pip.conf", ".config/uv/uv.toml"];
     if os == "macos" {
         v.push("Library/Application Support/pip/pip.conf");
     }
@@ -627,7 +642,9 @@ fn scan_home(home: &Path, os: &str, out: &mut Vec<Item>, sites: &mut Vec<PathBuf
         let fp = home.join(f);
         if let Some(d) = read_small(&fp) {
             let hash = sha(&d);
-            for line in registry_lines(&text_of(&d)) {
+            let lines =
+                if f.ends_with("uv.toml") { uv_registry_lines(&text_of(&d)) } else { registry_lines(&text_of(&d)) };
+            for line in lines {
                 // URL を書くのが普通の設定なので、怪しい特徴は付けない
                 out.push(Item {
                     kind: "pkg_registry".into(),
@@ -703,7 +720,8 @@ pub fn scan_with_sites(
 /// （新しく見るようになった場所のものが、まとめて「追加」と出ないように）。
 /// 2：v0.2.6 で pyenv・uv・pipx・conda・poetry・Homebrew 等の site-packages を足した
 /// 3：v0.5.10 でパッケージの取得先の設定（`pkg_registry`）を足した
-pub const SCAN_VERSION: u32 = 3;
+/// 4：v0.5.15 で uv の `uv.toml` の `[[proxy-index]]` を足した
+pub const SCAN_VERSION: u32 = 4;
 
 // ---------------------------------------------------------------- 直近の仕込み
 
@@ -785,9 +803,14 @@ mod tests {
         std::fs::create_dir_all(d.join(".config/pip")).unwrap();
         std::fs::write(d.join(".npmrc"), npmrc).unwrap();
         std::fs::write(d.join(".config/pip/pip.conf"), pip).unwrap();
+        std::fs::create_dir_all(d.join(".config/uv")).unwrap();
+        let uvt = "preview-features = [\"proxy-index\"]\n[[index]]\nname = \"corp\"\nurl = \"https://corp.example/simple/\"\n[[proxy-index]]\nname = \"kanmon-guard\"\nurl = \"http://127.0.0.1:18873/uv/simple/\"\nartifact-base-url = \"http://127.0.0.1:18873/uv/packages/\"\nproxy-for = \"https://pypi.org/simple/\"\n";
+        std::fs::write(d.join(".config/uv/uv.toml"), uvt).unwrap();
+        assert_eq!(uv_registry_lines(uvt), vec!["proxy-index:kanmon-guard=http://127.0.0.1:18873/uv/simple/"]);
+        assert!(uv_registry_lines("not = [toml").is_empty());
         let items = scan(&[], std::slice::from_ref(&d), "linux", false, 1);
         let regs: Vec<&Item> = items.iter().filter(|i| i.kind == "pkg_registry").collect();
-        assert_eq!(regs.len(), 4);
+        assert_eq!(regs.len(), 5);
         assert!(regs.iter().all(|i| i.risky.is_empty() && !i.detail.contains("SECRET")));
         let _ = std::fs::remove_dir_all(&d);
     }

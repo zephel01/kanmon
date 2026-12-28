@@ -5,8 +5,17 @@
 バージョンを上げた変更が main に入ると、GitHub Actions がタグ `v<版>` とリリースを作ります（本文はこのファイルの該当節）。
 
 ## [Unreleased]
+
+## [0.5.15] - 2026-12-28
+### 追加
+- uv も kanmon guard の対象にできる（試験的。`kanmonctl guard setup --uv`。[docs/guard.md](docs/guard.md)）
+  - uv の proxy-index（プレビュー機能）で、`uv.lock` には元の URL（pypi.org・files.pythonhosted.org）を残したまま、取得だけを guard に向ける
+  - guard に `/uv/simple/`（索引。止める版を消し、ファイルの URL を artifact-base-url の下に向け直す）と `/uv/packages/`（配布ファイル。上流の同じパスを索引と突き合わせて判定し、sha256 と照合してから返す）を追加。uv.lock があると uv は索引を見ずに取りに来るので、ロック済みの悪性の版もここで止まる
+  - setup は手元の uv が proxy-index を読めるかを確かめてから `uv.toml` に書く（uv 0.14 で確認。0.13.0 以前は読めない）。remove は書き足した部分だけを戻す。status に uv の行
+  - G1u（+60）：uv を guard に向けたのに、uv が PyPI へ直接つないだ。G2 に `uv.toml` の guard の proxy-index の変化を追加（居座りの走査の範囲を広げたので、基準は差分を出さずに取り直す）
+
 ### 変更
-- macOS の署名の検証に失敗したとき（v0.5.15 の予定）
+- macOS の署名の検証に失敗したとき
   - 失敗の理由を、実行ファイルのパスに加えて `.app` のパスでも取り、どちらかでコード以外だけの変更と分かればそちらを採る（実機で、ヘルプの画像が後から足された入力メソッドが「改ざんの疑い」になった）
   - codesign の終了コードと出力を kanmond.log に残す（同じ実行ファイルは 1 回、全体で 20 件まで）
   - 署名の後に変わったファイル（パス・種類・SHA-256、最大 50 件）をイベントに残し、通知にも 3 件まで出す

@@ -341,8 +341,8 @@ echo "[Y] kanmon guard：guard 経由の npm は通り、テスト用の悪性�
 if command -v npm >/dev/null && command -v minisign >/dev/null && [ -x "$KGUARD" ] \
    && curl -sf -m 10 -o /dev/null https://registry.npmjs.org/-/ping; then
   G="$W/guard"; mkdir -p "$G" "$W/y1" "$W/y2"
-  # テスト用の悪性一覧：普通の公開パッケージ is-number の 7.0.0 だけを載せる（悪性のコードは使わない）
-  printf 'KMAL1\t%s\t1\nnpm\tis-number\tMAL-TEST-0001\tv=7.0.0\n' "$(date +%s)" | gzip -n > "$G/mal.kmal.gz"
+  # テスト用の悪性一覧：普通の公開パッケージ is-number の 7.0.0 と six の 1.17.0 だけを載せる（悪性のコードは使わない）
+  printf 'KMAL1\t%s\t2\nnpm\tis-number\tMAL-TEST-0001\tv=7.0.0\npypi\tsix\tMAL-TEST-0003\tv=1.17.0\n' "$(date +%s)" | gzip -n > "$G/mal.kmal.gz"
   minisign -G -W -f -p "$G/test.pub" -s "$G/test.key" >/dev/null
   minisign -S -s "$G/test.key" -m "$G/mal.kmal.gz" -x "$G/mal.kmal.gz.minisig" >/dev/null
   PK=$(tail -n 1 "$G/test.pub")
@@ -386,6 +386,31 @@ time.sleep(1.0)
 PY
 SH
   chmod +x "$W/y2/npm"; "$W/y2/npm"
+  # uv（proxy-index、v0.5.15）：対応する uv（0.14）を手元の venv に入れて、guard 経由で six 1.16.0 を lock・sync する。
+  # uv.lock には files.pythonhosted.org が残る。一覧に載せた 1.17.0 の wheel は、索引を通らずに頼んでも止まる
+  if python3 -m venv "$W/uvenv" >/dev/null 2>&1 && "$W/uvenv/bin/pip" -q install 'uv==0.14.0' >/dev/null 2>&1; then
+    mkdir -p "$W/y3"
+    printf 'preview-features = ["proxy-index"]\n[[proxy-index]]\nname = "kanmon-guard"\nurl = "http://127.0.0.1:18873/uv/simple/"\nartifact-base-url = "http://127.0.0.1:18873/uv/packages/"\nproxy-for = "https://pypi.org/simple/"\n' > "$W/y3/uv.toml"
+    printf '[project]\nname = "kg-uv"\nversion = "0.1"\nrequires-python = ">=3.8"\ndependencies = ["six==1.16.0"]\n' > "$W/y3/pyproject.toml"
+    (cd "$W/y3" && UV_CACHE_DIR="$W/y3/.cache" UV_PYTHON_DOWNLOADS=never "$W/uvenv/bin/uv" lock --config-file uv.toml > "$W/y3-lock.out" 2>&1 \
+       && UV_CACHE_DIR="$W/y3/.cache" UV_PYTHON_DOWNLOADS=never "$W/uvenv/bin/uv" sync --config-file uv.toml > "$W/y3-sync.out" 2>&1 \
+       && echo ok > "$W/y-uv-ok.txt") || true
+    U17=$(curl -s -H 'Accept: application/vnd.pypi.simple.v1+json' https://pypi.org/simple/six/ \
+      | python3 -c 'import json,sys; print(next(f["url"] for f in json.load(sys.stdin)["files"] if f["filename"]=="six-1.17.0-py2.py3-none-any.whl"))' 2>/dev/null)
+    if [ -n "$U17" ]; then
+      UP="/uv/packages/${U17#https://files.pythonhosted.org/packages/}"
+      UP="$UP" python3 - > "$W/y-uv-block.txt" <<'PY'
+import http.client, os, time
+c = http.client.HTTPConnection("127.0.0.1", 18873, timeout=30)
+c.request("GET", os.environ["UP"])
+r = c.getresponse(); print(r.status, r.read().decode(errors="replace")[:200]); time.sleep(1.5)
+PY
+    fi
+    curl -s -o /dev/null -w '%{http_code}\n' -I "http://127.0.0.1:18873${UP:-/uv/packages/x/y.whl}" > "$W/y-uv-head.txt"
+    echo ran > "$W/y-uv-ran.txt"
+  else
+    echo "  （uv 0.14 を入れられないので、Y の uv の部分は飛ばす）"
+  fi
   # 一時的な素通し（root）。始まりは G4。素通し中も悪性の一覧の版は止まる
   "$KANMONCTL" guard pause 5m --file "$G/pause" > "$W/y-pause.txt" 2>&1 || true
   chmod 0644 "$G/pause" 2>/dev/null || true
@@ -684,7 +709,19 @@ if os.path.exists(wd("y-ran.txt")):
     check("Y: 一時的な素通しの始まりに G4。素通し中も一覧の版は 403",
           bool(yp) and open(wd("y-paused-block.txt")).read().strip() == "403")
     ys = open(wd("y-status.txt")).read()
-    check("Y: kanmonctl guard status が一覧の件数を出す", "悪性の一覧：1 件" in ys)
+    check("Y: kanmonctl guard status が一覧の件数を出す", "悪性の一覧：2 件" in ys)
+    if os.path.exists(wd("y-uv-ran.txt")):
+        lock = open(wd("y3/uv.lock")).read() if os.path.exists(wd("y3/uv.lock")) else ""
+        check("Y: uv（proxy-index）で guard 経由の lock・sync が通り、uv.lock には files.pythonhosted.org が残る（127.0.0.1 は残らない）",
+              os.path.exists(wd("y-uv-ok.txt")) and "https://files.pythonhosted.org/packages/" in lock and "127.0.0.1" not in lock
+              and 'registry = "https://pypi.org/simple"' in lock)
+        check("Y: 一覧に載せた版の wheel を uv の経路で直接頼むと 403（ロック済みの版もダウンロードで止まる）",
+              open(wd("y-uv-block.txt")).read().startswith("403"))
+        yu = find(lambda e: e["network"]["kind"] == "package" and e.get("package", {}).get("name") == "six"
+                  and e["kanmon"]["guard"]["decision"] == "block" and e["package"].get("version") == "1.17.0")
+        check("Y: uv の経路で止めた判定に G3+G3m（MAL-TEST-0003）", bool(yu) and {"G3", "G3m"} <= sig(yu[0])
+              and yu[0]["kanmon"]["guard"].get("id") == "MAL-TEST-0003")
+        check("Y: uv の経路の HEAD は 405（uv は GET に切り替える）", open(wd("y-uv-head.txt")).read().strip() == "405")
 if os.path.exists(wd("aa-ran.txt")):
     la = [e for e in evs if e["network"]["kind"] == "lockfile"]
     def lk(suffix, reason=None):

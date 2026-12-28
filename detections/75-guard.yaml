@@ -26,10 +26,28 @@ detections:
         - not: { field: process.parent_chain, op: in, value: [uv, uvx, kanmon-guard], ci: true }
         - not: { field: process.name, op: in, value: [uv, uvx, kanmon-guard], ci: true }
 
+  - id: G1u
+    name: guard_bypass_uv
+    points: 60
+    # uv は guard setup --uv で proxy-index を書いた人だけが対象（v0.5.15）。kanmond が uv.toml に
+    # guard の proxy-index があるのを見たときだけ kanmon.guard_uv が true になる
+    description: uv を kanmon guard に向ける設定なのに、uv が PyPI へ直接つないだ（proxy-index の迂回。--index の指定・設定の書き換え・古い uv 等）
+    kinds: [connect]
+    when:
+      all:
+        - { field: kanmon.guard_active, op: eq, value: true }
+        - { field: kanmon.guard_uv, op: eq, value: true }
+        - { field: destination.domain, op: in, value: [pypi.org, files.pythonhosted.org], ci: true }
+        - any:
+            - { field: process.name, op: in, value: [uv, uvx], ci: true }
+            - { field: process.parent_chain, op: in, value: [uv, uvx], ci: true }
+        - not: { field: process.parent_chain, op: in, value: [kanmon-guard], ci: true }
+        - not: { field: process.name, op: in, value: [kanmon-guard], ci: true }
+
   - id: G2
     name: guard_config_changed
     points: 30
-    description: kanmon guard を使う設定なのに、npm・pip の取得先が guard 以外に変わった（または guard の行が消えた）
+    description: kanmon guard を使う設定なのに、npm・pip・uv の取得先が guard 以外に変わった（または guard の行が消えた）
     kinds: [persistence]
     when:
       all:
@@ -38,10 +56,10 @@ detections:
         - any:
             - all:
                 - { field: kanmon.persist.change, op: in, value: [added, changed] }
-                - not: { field: kanmon.persist.detail, op: regex, value: "^(registry|index-url)=http://(127\\.0\\.0\\.1|localhost):18873/" }
+                - not: { field: kanmon.persist.detail, op: regex, value: "^(registry|index-url|proxy-index:kanmon-guard)=http://(127\\.0\\.0\\.1|localhost):18873/" }
             - all:
                 - { field: kanmon.persist.change, op: eq, value: removed }
-                - { field: kanmon.persist.detail, op: regex, value: "^(registry|index-url)=http://(127\\.0\\.0\\.1|localhost):18873/" }
+                - { field: kanmon.persist.detail, op: regex, value: "^(registry|index-url|proxy-index:kanmon-guard)=http://(127\\.0\\.0\\.1|localhost):18873/" }
 
   - id: G3
     name: guard_blocked
