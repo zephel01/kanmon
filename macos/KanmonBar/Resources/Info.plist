@@ -13,6 +13,9 @@
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <!-- メニューバーのみ（Dock に出さない） -->
   <key>LSUIElement</key><true/>
+  <!-- ウィンドウを開いていないメニューバーアプリを、macOS が「使われていない」とみなして閉じないようにする -->
+  <key>NSSupportsAutomaticTermination</key><false/>
+  <key>NSSupportsSuddenTermination</key><false/>
   <key>NSHumanReadableCopyright</key><string>Apache License 2.0</string>
 </dict>
 </plist>

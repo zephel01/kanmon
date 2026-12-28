@@ -27,6 +27,9 @@ cat > "$PLIST" <<PL
   <key>Label</key><string>$LABEL</string>
   <key>ProgramArguments</key><array><string>$DEST/Contents/MacOS/KanmonBar</string></array>
   <key>RunAtLoad</key><true/>
+  <!-- 異常終了したときだけ起動し直す。メニューの「終了」（正常終了）では起動し直さない -->
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>30</integer>
   <key>ProcessType</key><string>Interactive</string>
   <!-- ログイン項目に Kanmon の名前とアイコンで表示させる（macOS 13 以降） -->
   <key>AssociatedBundleIdentifiers</key><array><string>io.github.zephel01.kanmon</string></array>

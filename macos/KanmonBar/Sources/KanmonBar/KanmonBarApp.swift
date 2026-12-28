@@ -21,6 +21,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Dock に出さない（Info.plist の LSUIElement と同じ効果。swift run 時のため）
         NSApp.setActivationPolicy(.accessory)
+        // ウィンドウが無いと macOS の自動終了（Automatic Termination）で閉じられ、アイコンが消えることがある。
+        // Info.plist の NSSupportsAutomaticTermination=false と合わせて二重に止める（メニューの「終了」は効く）
+        ProcessInfo.processInfo.disableAutomaticTermination("kanmon のメニューバーに常駐する")
+        ProcessInfo.processInfo.disableSuddenTermination()
     }
 }
 
