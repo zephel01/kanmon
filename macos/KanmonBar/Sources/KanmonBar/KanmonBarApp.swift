@@ -21,6 +21,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Dock に出さない（Info.plist の LSUIElement と同じ効果。swift run 時のため）
         NSApp.setActivationPolicy(.accessory)
+        // ウィンドウが無いと macOS の自動終了（Automatic Termination）で閉じられ、アイコンが消えることがある。
+        // Info.plist の NSSupportsAutomaticTermination=false と合わせて二重に止める（メニューの「終了」は効く）
+        ProcessInfo.processInfo.disableAutomaticTermination("kanmon のメニューバーに常駐する")
+        ProcessInfo.processInfo.disableSuddenTermination()
+    }
+}
+
+/// launchd（~/Library/LaunchAgents/com.kanmon.bar.plist）との付き合い方。
+/// LaunchAgent は KeepAlive=true で、どんな終わり方をしても起動し直す（アイコンが消えたままにしない）。
+/// そのため「終了」では、先に launchd の登録を外してから閉じる（次のログインまで起動しない）。
+enum LaunchAgent {
+    static let label = "com.kanmon.bar"
+
+    /// メニューの「終了」
+    static func quit() {
+        // launchd から起動されたときだけ登録を外す（launchd はジョブに XPC_SERVICE_NAME=ラベル を渡す）。
+        // open -a などで手で起動したときは、そのまま閉じる
+        if ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == label {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+            // シェルを通さず引数で渡す。外すと launchd が SIGTERM を送ってくるので、通常はここで終わる
+            p.arguments = ["bootout", "gui/\(getuid())/\(label)"]
+            do {
+                try p.run()
+                p.waitUntilExit()
+            } catch {
+                // 外せなかったときも閉じる（KeepAlive により 30 秒後に起動し直す）
+            }
+        }
+        NSApp.terminate(nil)
     }
 }
 
@@ -144,7 +174,7 @@ struct MenuView: View {
                     .disabled(store.snapshot == nil)
                     .help("IP・ホスト名などを伏せて、集計の表やログを書き出します（記事・Issue 向け）")
                 Spacer()
-                Button("終了") { store.stopWeb(); NSApp.terminate(nil) }
+                Button("終了") { store.stopWeb(); LaunchAgent.quit() }
             }
             .font(.callout)
         }

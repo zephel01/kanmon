@@ -121,6 +121,7 @@ macos/install-app.sh    # /Applications に置き、ログイン時に自動起�
 - 3 秒ごとに状態ソケットを読み、アイコンの色を変えます：緑＝正常、黄＝未読の notice、赤＝未読の warn / critical、灰＝kanmond に接続できない（停止させられた可能性）
 - 新しい warn 以上の警告は、閉じるまで残る詳細ウィンドウで出します。メニューから直近 10 件を開けます
 - 「既読にする」でアイコンを緑に戻します
+- アプリが終わったときは、理由にかかわらず launchd が起動し直します（30 秒あけて）。メニューの「終了」は launchd の登録を外してから閉じるので、次のログインまで起動しません。ログインし直さずに戻すには `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.kanmon.bar.plist`
 - Developer ID で署名するには `KANMON_SIGN_IDENTITY="Developer ID Application: …" macos/build-app.sh` を使います
 
 ## 保存先
