@@ -607,9 +607,51 @@ pub fn yarn_registry_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// bundler の設定（`~/.bundle/config`）の rubygems.org の mirror を `mirror.https://rubygems.org=<url>` の形で返す（v0.5.19）
+pub fn bundle_registry_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| l.strip_prefix("BUNDLE_MIRROR__HTTPS://RUBYGEMS__ORG/:"))
+        .map(|v| v.trim().trim_matches(|c| c == '"' || c == '\''))
+        .filter(|v| !v.is_empty() && !v.contains(char::is_whitespace))
+        .map(|v| clip(&format!("mirror.https://rubygems.org={v}"), 300))
+        .collect()
+}
+
+/// gem の設定（`~/.gemrc`）の `:sources:` の要素を `source=<url>` の形で返す（v0.5.19）
+pub fn gemrc_registry_lines(text: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut on = false;
+    for l in text.lines() {
+        if l.starts_with(":sources:") {
+            on = true;
+            continue;
+        }
+        if !on {
+            continue;
+        }
+        let Some(v) = l.trim_start().strip_prefix("- ") else {
+            on = false;
+            continue;
+        };
+        let v = v.split(" #").next().unwrap_or(v).trim().trim_matches(|c| c == '"' || c == '\'');
+        if !v.is_empty() && !v.contains(char::is_whitespace) {
+            out.push(clip(&format!("source={v}"), 300));
+        }
+    }
+    out
+}
+
 /// パッケージの取得先の設定ファイル（ホームからの相対パス）
 pub fn registry_files(os: &str) -> Vec<&'static str> {
-    let mut v = vec![".npmrc", ".config/pip/pip.conf", ".pip/pip.conf", ".config/uv/uv.toml", ".yarnrc.yml"];
+    let mut v = vec![
+        ".npmrc",
+        ".config/pip/pip.conf",
+        ".pip/pip.conf",
+        ".config/uv/uv.toml",
+        ".yarnrc.yml",
+        ".bundle/config",
+        ".gemrc",
+    ];
     if os == "macos" {
         v.push("Library/Application Support/pip/pip.conf");
     }
@@ -656,6 +698,10 @@ fn scan_home(home: &Path, os: &str, out: &mut Vec<Item>, sites: &mut Vec<PathBuf
                 uv_registry_lines(&text_of(&d))
             } else if f.ends_with(".yarnrc.yml") {
                 yarn_registry_lines(&text_of(&d))
+            } else if f.ends_with(".bundle/config") {
+                bundle_registry_lines(&text_of(&d))
+            } else if f.ends_with(".gemrc") {
+                gemrc_registry_lines(&text_of(&d))
             } else {
                 registry_lines(&text_of(&d))
             };
@@ -736,7 +782,7 @@ pub fn scan_with_sites(
 /// 2：v0.2.6 で pyenv・uv・pipx・conda・poetry・Homebrew 等の site-packages を足した
 /// 3：v0.5.10 でパッケージの取得先の設定（`pkg_registry`）を足した
 /// 4：v0.5.15 で uv の `uv.toml` の `[[proxy-index]]` を足した
-pub const SCAN_VERSION: u32 = 5;
+pub const SCAN_VERSION: u32 = 6;
 
 // ---------------------------------------------------------------- 直近の仕込み
 
@@ -825,6 +871,13 @@ mod tests {
         assert!(uv_registry_lines("not = [toml").is_empty());
         let y = "enableTelemetry: false\nnpmRegistryServer: \"http://localhost:18873/npm/\"\nnpmScopes:\n  a:\n    npmRegistryServer: \"https://x\"\n";
         assert_eq!(yarn_registry_lines(y), vec!["npmRegistryServer=http://localhost:18873/npm/"]);
+        let b = "---\nBUNDLE_PATH: \"vendor\"\nBUNDLE_MIRROR__HTTPS://RUBYGEMS__ORG/: \"http://127.0.0.1:18873/rubygems/\"\n";
+        assert_eq!(bundle_registry_lines(b), vec!["mirror.https://rubygems.org=http://127.0.0.1:18873/rubygems/"]);
+        let g = "---\n:sources:  # kanmon guard\n- http://127.0.0.1:18873/rubygems/  # kanmon guard\n- https://gems.example.com/\n:backtrace: false\n";
+        assert_eq!(
+            gemrc_registry_lines(g),
+            vec!["source=http://127.0.0.1:18873/rubygems/", "source=https://gems.example.com/"]
+        );
         let items = scan(&[], std::slice::from_ref(&d), "linux", false, 1);
         let regs: Vec<&Item> = items.iter().filter(|i| i.kind == "pkg_registry").collect();
         assert_eq!(regs.len(), 5);

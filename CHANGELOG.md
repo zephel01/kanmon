@@ -6,6 +6,16 @@
 
 ## [Unreleased]
 
+## [0.5.19] - 2026-12-29
+### 追加
+- kanmon guard が RubyGems（bundler・gem）も扱う（`/rubygems/`）。bundler と gem はどちらも compact index で取得する（bundler 4.0・RubyGems 3.5 で確認）（[docs/guard.md](docs/guard.md)）
+  - `/info/<名前>` から止める版（悪性・公開から日が浅い・公開日時が分からない）の行を外す。`/gems/<名前>-<版>.gem` は `/info` の公開日時で判定してから sha256 と照合して渡す。`/versions`（約 25 MB）は Range・ETag をそのまま中継する
+  - `kanmonctl guard setup --bundler`：`~/.bundle/config` に rubygems.org の mirror、`~/.gemrc` の `:sources:` に guard を書く（印つき。`remove` で元に戻す）。Gemfile.lock には `remote: https://rubygems.org/` が残る。`status` に bundler・gem の行
+  - G1r（+60）：bundler・gem を guard に向けたのに、ruby（bundle・gem）が rubygems.org へ直接つないだ。G2 は `~/.bundle/config`・`~/.gemrc` の取得先の変更も見る。イベントに `kanmon.guard_rubygems`。同梱ルールは 131 件
+  - 悪性の一覧の RubyGems（約 4,400 件）が、入れる前に止める対象になる
+### 修正
+- kanmond が guard の判定を受け取るとき、止めた判定は受け手が詰まっていても捨てないようにした（ほかの知らせは従来どおり、詰まっていたら捨てる）
+
 ## [0.5.18] - 2026-12-29
 ### 追加
 - pnpm と yarn 2 以降も、tarball まで kanmon guard を通るようにした（これまではパッケージ情報だけが guard を通り、tarball は registry.npmjs.org から直接取っていた）。guard は要求の User-Agent（`pnpm/…`、yarn 2 以降は `got (…)`）を見て、そのツールにだけ tarball の URL を guard の `/npm/` に向け直す。取得先から組み立てた URL と同じ形なので、pnpm-lock.yaml・yarn.lock に URL は残らない。ロックファイルで固定された版も、tarball を渡す前に判定とハッシュの照合をする（pnpm 10.28・12.31、yarn 4.12・4.19 で確認）

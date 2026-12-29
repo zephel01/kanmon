@@ -341,8 +341,8 @@ echo "[Y] kanmon guard：guard 経由の npm は通り、テスト用の悪性�
 if command -v npm >/dev/null && command -v minisign >/dev/null && [ -x "$KGUARD" ] \
    && curl -sf -m 10 -o /dev/null https://registry.npmjs.org/-/ping; then
   G="$W/guard"; mkdir -p "$G" "$W/y1" "$W/y2"
-  # テスト用の悪性一覧：普通の公開パッケージ is-number の 7.0.0 と six の 1.17.0 だけを載せる（悪性のコードは使わない）
-  printf 'KMAL1\t%s\t2\nnpm\tis-number\tMAL-TEST-0001\tv=7.0.0\npypi\tsix\tMAL-TEST-0003\tv=1.17.0\n' "$(date +%s)" | gzip -n > "$G/mal.kmal.gz"
+  # テスト用の悪性一覧：普通の公開パッケージ is-number の 7.0.0、six の 1.17.0、rack の 3.1.8 だけを載せる（悪性のコードは使わない）
+  printf 'KMAL1\t%s\t3\nnpm\tis-number\tMAL-TEST-0001\tv=7.0.0\npypi\tsix\tMAL-TEST-0003\tv=1.17.0\nrubygems\track\tMAL-TEST-0103\tv=3.1.8\n' "$(date +%s)" | gzip -n > "$G/mal.kmal.gz"
   minisign -G -W -f -p "$G/test.pub" -s "$G/test.key" >/dev/null
   minisign -S -s "$G/test.key" -m "$G/mal.kmal.gz" -x "$G/mal.kmal.gz.minisig" >/dev/null
   PK=$(tail -n 1 "$G/test.pub")
@@ -362,12 +362,26 @@ if command -v npm >/dev/null && command -v minisign >/dev/null && [ -x "$KGUARD"
   # pnpm（v0.5.18）：guard が tarball の URL を guard の /npm/ に向け直すので、tarball も guard を通り、
   # pnpm-lock.yaml に URL は残らない。ロックファイルで一覧の版（7.0.0）を固定すると tarball で 403
   if command -v pnpm >/dev/null; then
-    mkdir -p "$W/y3" && (cd "$W/y3" && echo '{"name":"p","version":"1.0.0"}' > package.json \
-      && pnpm add is-number@6.0.0 --registry http://127.0.0.1:18873/npm/ --store-dir "$W/y3/.store" \
-           --config.cache-dir="$W/y3/.cache" > "$W/y3.out" 2>&1 && echo ok > "$W/y3-ok.txt" \
+    mkdir -p "$W/y4" && (cd "$W/y4" && echo '{"name":"p","version":"1.0.0"}' > package.json \
+      && pnpm add is-number@6.0.0 --registry http://127.0.0.1:18873/npm/ --store-dir "$W/y4/.store" \
+           --config.cache-dir="$W/y4/.cache" > "$W/y4.out" 2>&1 && echo ok > "$W/y4-ok.txt" \
       && sed -i 's/6\.0\.0/7.0.0/g' pnpm-lock.yaml package.json && rm -rf node_modules \
-      && { pnpm install --frozen-lockfile --registry http://127.0.0.1:18873/npm/ --store-dir "$W/y3/.store2" \
-           --config.cache-dir="$W/y3/.cache2" > "$W/y3-pin.out" 2>&1; echo "rc=$?" >> "$W/y3-pin.out"; }) || true
+      && { pnpm install --frozen-lockfile --registry http://127.0.0.1:18873/npm/ --store-dir "$W/y4/.store2" \
+           --config.cache-dir="$W/y4/.cache2" > "$W/y4-pin.out" 2>&1; echo "rc=$?" >> "$W/y4-pin.out"; }) || true
+  fi
+  # RubyGems（v0.5.19）：bundler の mirror と gem の --source を guard の /rubygems/ に向ける。Gemfile.lock には
+  # rubygems.org が残る。一覧に載せた rack 3.1.8 は版の一覧から外れて入らず、.gem を直接頼むと 403
+  if command -v bundle >/dev/null && command -v gem >/dev/null; then
+    mkdir -p "$W/y5" && (cd "$W/y5" && export BUNDLE_USER_HOME="$W/y5/.bh" BUNDLE_PATH="$W/y5/vendor" \
+      && bundle config set --local mirror.https://rubygems.org http://127.0.0.1:18873/rubygems/ >/dev/null \
+      && printf 'source "https://rubygems.org"\ngem "rack", "3.1.7"\n' > Gemfile \
+      && bundle install > "$W/y5.out" 2>&1 && echo ok > "$W/y5-ok.txt"; \
+      printf 'source "https://rubygems.org"\ngem "rack", "3.1.8"\n' > Gemfile.bad \
+      && { BUNDLE_GEMFILE=Gemfile.bad bundle lock > "$W/y5-bad.out" 2>&1; echo "rc=$?" >> "$W/y5-bad.out"; }; \
+      HOME="$W/y5" gem install rack -v 3.1.6 --clear-sources --source http://127.0.0.1:18873/rubygems/ \
+           --install-dir "$W/y5/gems" --no-document > "$W/y5-gem.out" 2>&1 && echo ok > "$W/y5-gem-ok.txt") || true
+    curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:18873/rubygems/gems/rack-3.1.8.gem" > "$W/y5-block.txt"
+    curl -s -o /dev/null -w '%{http_code}\n' -H 'Range: bytes=0-9' "http://127.0.0.1:18873/rubygems/versions" > "$W/y5-range.txt"
   fi
   # npm pack（npx と同じ pacote の道筋）は、tarball の取得先から /npm/ を落としてルートに来る（v0.5.17 で対応）
   mkdir -p "$W/y2" && (cd "$W/y2" && npm pack --cache "$W/y2/.cache" --pack-destination "$W/y2" \
@@ -713,13 +727,25 @@ if os.path.exists(wd("x-ran.txt")):
 if os.path.exists(wd("y-ran.txt")):
     check("Y: guard 経由の npm install is-number@6.0.0 が通り、ロックファイルの取得先は registry.npmjs.org のまま",
           os.path.exists(wd("y-install-ok.txt")) and "https://registry.npmjs.org/is-number/-/is-number-6.0.0.tgz" in open(wd("y-resolved.txt")).read())
-    if os.path.exists(wd("y3.out")):
-        lock3 = open(wd("y3/pnpm-lock.yaml")).read() if os.path.exists(wd("y3/pnpm-lock.yaml")) else ""
+    if os.path.exists(wd("y4.out")):
+        lock3 = open(wd("y4/pnpm-lock.yaml")).read() if os.path.exists(wd("y4/pnpm-lock.yaml")) else ""
         check("Y: pnpm も tarball まで guard を通り（URL の向け直し）、pnpm-lock.yaml に URL が残らない（v0.5.18）",
-              os.path.exists(wd("y3-ok.txt")) and "tarball:" not in lock3 and "127.0.0.1" not in lock3)
-        pin = open(wd("y3-pin.out")).read() if os.path.exists(wd("y3-pin.out")) else ""
+              os.path.exists(wd("y4-ok.txt")) and "tarball:" not in lock3 and "127.0.0.1" not in lock3)
+        pin = open(wd("y4-pin.out")).read() if os.path.exists(wd("y4-pin.out")) else ""
         check("Y: pnpm でロックファイルに一覧の版（7.0.0）を固定すると、tarball を guard が 403 で止める",
               "403" in pin and "rc=0" not in pin)
+    if os.path.exists(wd("y5-block.txt")):
+        glock = open(wd("y5/Gemfile.lock")).read() if os.path.exists(wd("y5/Gemfile.lock")) else ""
+        check("Y: bundler（mirror）と gem（--source）が guard の /rubygems/ を通り、Gemfile.lock は rubygems.org のまま（v0.5.19）",
+              os.path.exists(wd("y5-ok.txt")) and os.path.exists(wd("y5-gem-ok.txt"))
+              and "remote: https://rubygems.org/" in glock and "127.0.0.1" not in glock and "rack (3.1.7)" in glock)
+        bad = open(wd("y5-bad.out")).read()
+        gb = find(lambda e: e["network"]["kind"] == "package" and e.get("package", {}).get("type") == "rubygems"
+                  and e["kanmon"]["guard"]["decision"] == "block" and e["package"].get("version") == "3.1.8")
+        check("Y: 一覧に載せた rack 3.1.8 は版の一覧から外れて入らず、.gem を直接頼むと 403（G3+G3m、MAL-TEST-0103）",
+              "rc=0" not in bad and "3.1.8" in bad and open(wd("y5-block.txt")).read().startswith("403")
+              and bool(gb) and {"G3", "G3m"} <= sig(gb[0]) and gb[0]["kanmon"]["guard"].get("id") == "MAL-TEST-0103")
+        check("Y: /rubygems/versions は Range をそのまま中継する（206）", open(wd("y5-range.txt")).read().strip() == "206")
     check("Y: guard 経由の npm pack is-number@6.0.0 も通る（/npm/ を落としてルートに来る tarball を扱う）",
           os.path.exists(wd("y2/is-number-6.0.0.tgz")))
     ya = find(lambda e: e["network"]["kind"] == "package" and e.get("package", {}).get("version") == "6.0.0"
@@ -743,7 +769,7 @@ if os.path.exists(wd("y-ran.txt")):
     check("Y: 一時的な素通しの始まりに G4。素通し中も一覧の版は 403",
           bool(yp) and open(wd("y-paused-block.txt")).read().strip() == "403")
     ys = open(wd("y-status.txt")).read()
-    check("Y: kanmonctl guard status が一覧の件数を出す", "悪性の一覧：2 件" in ys)
+    check("Y: kanmonctl guard status が一覧の件数を出す", "悪性の一覧：3 件" in ys)
     if os.path.exists(wd("y-uv-ran.txt")):
         lock = open(wd("y3/uv.lock")).read() if os.path.exists(wd("y3/uv.lock")) else ""
         check("Y: uv（proxy-index）で guard 経由の lock・sync が通り、uv.lock には files.pythonhosted.org が残る（127.0.0.1 は残らない）",

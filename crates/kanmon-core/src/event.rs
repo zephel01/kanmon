@@ -499,6 +499,9 @@ pub struct KanmonInfo {
     /// uv も guard に向けている（利用者の uv.toml に guard の proxy-index がある。G1u の前提）。v0.5.15
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub guard_uv: bool,
+    /// bundler か gem も guard に向けている（~/.bundle/config の mirror か ~/.gemrc の :sources: が guard。G1r の前提）。v0.5.19
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guard_rubygems: bool,
     /// kanmon guard の判定（`network.kind = package` / `guard`）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard: Option<GuardFacts>,
