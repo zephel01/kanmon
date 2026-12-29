@@ -18,6 +18,7 @@ kanmonctl guard status          # 動いているか、一覧の件数、自分�
 kanmonctl guard setup
 kanmonctl guard setup --dry-run # 書き換えた後の中身を見るだけ
 kanmonctl guard setup --uv      # uv も向ける（uv.toml に proxy-index を書く。試験的。v0.5.15）
+kanmonctl guard setup --yarn    # yarn 2 以降も向ける（~/.yarnrc.yml に書く。v0.5.18）
 
 # 3. 迂回の見張り（G1・G2）を使うなら、kanmond の設定で [guard] enabled = true にして再起動
 
@@ -111,6 +112,22 @@ proxy-for = "https://pypi.org/simple/"
 - uv のキャッシュ：guard は `Cache-Control: no-store` で返し、止めた版はキャッシュがあっても取り直しに来て止まることを uv 0.14 で確かめた。ただし uv の版によって変わりうるので、気になる版は `uv cache clean <名前>`【要検証：uv の版ごとの違い】
 - 対象は PyPI（`proxy-for = https://pypi.org/simple/`）だけ。プロジェクトの pyproject.toml に別の索引（`[[tool.uv.index]]`）を書いたものは guard を通らない
 
+## pnpm・yarn・bun（v0.5.18）
+
+npm 以外の npm のツールも、パッケージ情報は guard から取ります（pnpm・bun・yarn 1 は `~/.npmrc` の `registry=` を、yarn 2 以降は `~/.yarnrc.yml` の `npmRegistryServer` を読む）。ただし tarball の取り方がツールで違います。guard はパッケージ情報の tarball の URL を `registry.npmjs.org` のまま返しています（ロックファイルに guard の URL を残さないため）。npm はこれを取得先に置き換えますが、ほかのツールはそのまま取りに行き、guard を迂回します。
+
+| ツール | パッケージ情報 | tarball | ロックファイル |
+|---|---|---|---|
+| npm | guard | guard（取得先に置き換える） | `registry.npmjs.org` のまま |
+| pnpm | guard | guard（guard が URL を向け直す） | URL を書かない |
+| yarn 2 以降 | guard | guard（guard が URL を向け直す） | URL を書かない |
+| bun | guard | レジストリへ直接（G1t） | URL を書かない |
+| yarn 1 | guard | `registry.yarnpkg.com` へ直接（G1t） | `registry.yarnpkg.com` の URL |
+
+- **pnpm と yarn 2 以降**：guard は要求の User-Agent（`pnpm/…`、yarn 2 以降は `got (…)`）を見て、そのツールにだけ tarball の URL を guard の `/npm/` に向け直して返します。取得先から組み立てた URL と同じ形なので、どちらもロックファイルに URL を書きません（pnpm 10.28・12.31、yarn 4.12・4.19 で確認）。ロックファイルで版が固定されていても、tarball を渡す前に判定とハッシュの照合をします
+- **yarn 2 以降の設定**：`kanmonctl guard setup --yarn` が `~/.yarnrc.yml` に `npmRegistryServer` と、`unsafeHttpWhitelist` の 127.0.0.1 を書きます（yarn は http の取得先を、ここに載った名前にしか許しません）。足した行には `# kanmon guard` の印を付け、`remove` はその行だけを外して前の値に戻します。プロジェクトの `.yarnrc.yml` に `npmRegistryServer` があると、そちらが使われます（`setup`・`status` が注意を出します）
+- **bun と yarn 1**：guard が URL を向け直すと、ロックファイルに `http://127.0.0.1:…` を書いてしまいます（guard の無い人や CI がそのロックファイルで取れなくなる）。そのため向け直していません。止める版はパッケージ情報から外すので入れられませんが、tarball のハッシュの照合・通した版の記録（G6）・ロックファイルで固定された版の止めは効きません。kanmond の `[guard] enabled = true` のとき、tarball の直接の取得を **G1t**（+30）で記録します（迂回とは見分けられないので、G1 より低い点）
+
 ## 後から悪性と分かった版（v0.5.16）
 
 悪性の一覧に載るのは、見つかって報告されてからです。公開直後の版を待つ（クールダウン）のをすり抜けて通した版が、後から一覧に載ることがあります。ロックファイルの照合（v0.5.12）は一覧の更新のたびに照合し直しますが、`npx`・`uvx`・グローバルな導入（`npm i -g`・`pip install --user`）のようにロックファイルが残らない取得は、そこでは拾えません。
@@ -126,7 +143,8 @@ proxy-for = "https://pypi.org/simple/"
 
 - **G1**（+60）：npm・pnpm・yarn・pip の本体か配下が、`registry.npmjs.org`・`pypi.org`・`files.pythonhosted.org` へ直接つないだ。`--registry` の指定、プロジェクトの `.npmrc`、環境変数での上書き、設定の書き換えで起きます。宛先の名前は DNS・SNI の観測で付けるので、名前が分からない接続（社内の代理の中を通るもの等）には当たりません。また、kanmond は接続の一覧を一定の間隔（既定 0.5 秒）で見るので、1 秒に満たずに終わる直接の取得（小さな `npm install` 等）は捉えられないことがあります（Mac の実機で確認。止めるのは guard 自身の判定なので、こちらはこの限界を受けません）
 - **G1u**（+60、v0.5.15）：uv を guard に向けた（誰かの `uv.toml` に guard の proxy-index がある）のに、uv の本体か配下が `pypi.org`・`files.pythonhosted.org` へ直接つないだ。`--index` の指定、設定の書き換え、proxy-index を読めない古い uv で起きる。uv を向けていなければ当たらない（G1 は uv を対象外のまま）
-- **G2**（+30）：`~/.npmrc` の `registry=`・pip.conf の `index-url`・`uv.toml` の guard の proxy-index が guard 以外に変わった、または guard の行が消えた（居座りの走査で読む。既定 1 時間ごと）
+- **G1t**（+30、v0.5.18）：bun が `registry.npmjs.org` へ、yarn が `registry.yarnpkg.com` へ直接つないだ（tarball の直接の取得。上の「pnpm・yarn・bun」）。yarn 2 以降の既定の取得先も `registry.yarnpkg.com` なので、`setup --yarn` をしていない yarn 2 以降の迂回もここに入ります
+- **G2**（+30）：`~/.npmrc` の `registry=`・pip.conf の `index-url`・`uv.toml` の guard の proxy-index・`~/.yarnrc.yml` の `npmRegistryServer` が guard 以外に変わった、または guard の行が消えた（居座りの走査で読む。既定 1 時間ごと）
 
 `npm publish`・`npm login` は guard を通らないので、レジストリへ直接行ってください（G1 が出ます）。
 
@@ -134,8 +152,9 @@ proxy-for = "https://pypi.org/simple/"
 
 - **uv の既定の設定**：`guard setup --uv` を使わない限り、uv は対象外（pip.conf の `index-url` を uv に読ませると、uv.lock に代理の URL が残るため）。ロックファイルの照合（v0.5.12）で守る
 - **guard を通さずに入れたもの**：後から悪性と分かっても G6 にはならない（記録が無いため）。ロックファイルの照合で補う
-- pnpm・yarn v1：`.npmrc` の `registry=` を読むので guard を通るはずですが、tarball の取得先の扱いは確かめていません【要検証】
-- yarn berry（`.yarnrc.yml`）・bun（`bunfig.toml`）・RubyGems・Go・Composer・コンテナ・Git や URL を直接指定した依存
+- bun・yarn 1 の tarball（パッケージ情報だけが guard を通る。上の「pnpm・yarn・bun」）
+- bun の `bunfig.toml` の取得先（`~/.npmrc` を読むので、`bunfig.toml` で別の取得先を書いた場合は guard を通らない）
+- RubyGems・Go・Composer・コンテナ・Git や URL を直接指定した依存
 - 設定を無視して直接つなぐツール（G1 で知らせるだけで、止めはしません。止めるのは eBPF・Network Extension の段階）
 
 ## guard の起動引数

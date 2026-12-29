@@ -212,8 +212,9 @@ detections:
 | ID | 内容 | 点 |
 |---|---|---|
 | G1 | guard を使う設定なのに、npm・pnpm・yarn・pip（本体か配下）が `registry.npmjs.org`・`pypi.org`・`files.pythonhosted.org` へ直接つないだ（uv と guard 自身は除く） | +60 |
+| G1t | guard を使う設定で、bun が `registry.npmjs.org` へ、yarn が `registry.yarnpkg.com` へ直接つないだ（tarball の直接の取得。bun・yarn 1 は tarball を guard に向け直さない。v0.5.18） | +30 |
 | G1u | uv を guard に向けた（`kanmon.guard_uv`）のに、uv の本体か配下が `pypi.org`・`files.pythonhosted.org` へ直接つないだ（v0.5.15） | +60 |
-| G2 | `~/.npmrc`・pip.conf・`uv.toml` の proxy-index の取得先が guard 以外に変わった、または guard の行が消えた | +30 |
+| G2 | `~/.npmrc`・pip.conf・`uv.toml` の proxy-index・`~/.yarnrc.yml` の `npmRegistryServer`（v0.5.18）の取得先が guard 以外に変わった、または guard の行が消えた | +30 |
 | G3 / G3m | guard が止めた / 止めたのは既知の悪性パッケージ（合わせて critical） | +60 / +40 |
 | G4 | 一時的な素通しが始まった | +30 |
 | G5 | パッケージ情報から既知の悪性の版だけを外した（ほかの版は入れられる） | +30 |

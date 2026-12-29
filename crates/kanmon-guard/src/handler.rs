@@ -71,6 +71,8 @@ pub struct Req<'a> {
     pub path: &'a str,
     pub host: &'a str,
     pub accept: &'a str,
+    /// User-Agent（tarball の URL を guard に書き換えるツールを見分ける。v0.5.18）
+    pub user_agent: &'a str,
     pub content_type: &'a str,
     pub body: &'a [u8],
 }
@@ -204,8 +206,8 @@ pub fn handle(st: &State, f: &dyn Fetcher, r: &Req) -> Reply {
     Reply::error(404, "このパスは扱いません（/npm/・/pypi/simple/・/uv/simple/ を使ってください）")
 }
 
-/// ルートに来た npm の tarball の形か（`<名前>/-/<ファイル>.tgz`、`@スコープ/<名前>/-/<ファイル>.tgz`）
-fn npm_root_tarball(p: &str) -> bool {
+/// ルートに来た npm の tarball の形か（kanmond に知らせるかの判断にも使う）（`<名前>/-/<ファイル>.tgz`、`@スコープ/<名前>/-/<ファイル>.tgz`）
+pub fn npm_root_tarball(p: &str) -> bool {
     let Some((name, file)) = p.split_once("/-/") else { return false };
     !name.is_empty()
         && !name.starts_with('-')
@@ -257,12 +259,37 @@ fn npm(st: &State, f: &dyn Fetcher, r: &Req, rest: &str) -> Reply {
         Err(e) => return unverifiable(Eco::Npm, &name, None, "meta", &format!("上流に届きません: {e:#}")),
     };
     match file {
-        None => npm_meta(&name, &doc, &db, &p),
+        None => npm_meta(&name, &doc, &db, &p, tarball_base(r)),
         Some(file) => npm_tarball(st, f, &name, file, &doc, &db, &p),
     }
 }
 
-fn npm_meta(name: &str, doc: &Value, db: &kanmon_core::mal::MalDb, p: &Policy) -> Reply {
+/// tarball の URL を guard に向け直すツールか（v0.5.18）。向け直すときは guard の `/npm/` の URL を返す。
+/// npm は取得先に置き換える（replace-registry-host）ので要らない。pnpm と yarn 2 以降は、パッケージ情報に書かれた
+/// tarball の URL をそのまま取りに行く（guard を迂回する）。guard の `/npm/` の形にしておけば、どちらも
+/// 取得先から組み立てた URL と同じとみなし、ロックファイルに URL を書かない（pnpm 10.28・12.31、yarn 4.12・4.19 で確認）。
+/// bun と yarn 1 はロックファイルに URL をそのまま書く（127.0.0.1 が残る）ので向け直さない（G1t で知らせる）
+fn tarball_base(r: &Req) -> Option<String> {
+    let ua = r.user_agent;
+    // yarn 2 以降は got の既定の User-Agent で来る
+    (ua.starts_with("pnpm/") || ua.starts_with("got (")).then(|| format!("http://{}/npm/", r.host))
+}
+
+/// パッケージ情報の tarball の URL のうち、上流（registry.npmjs.org）のものを guard に向け直す
+fn rewrite_tarballs(d: &mut Value, base: &str) {
+    let up = format!("{NPM_UP}/");
+    if let Some(vs) = d.get_mut("versions").and_then(Value::as_object_mut) {
+        for v in vs.values_mut() {
+            if let Some(t) = v.pointer_mut("/dist/tarball") {
+                if let Some(rest) = t.as_str().and_then(|s| s.strip_prefix(&up)) {
+                    *t = Value::String(format!("{base}{rest}"));
+                }
+            }
+        }
+    }
+}
+
+fn npm_meta(name: &str, doc: &Value, db: &kanmon_core::mal::MalDb, p: &Policy, base: Option<String>) -> Reply {
     let mut d = doc.clone();
     let res = match guard::filter_npm(&mut d, name, db, p) {
         Ok(x) => x,
@@ -277,6 +304,9 @@ fn npm_meta(name: &str, doc: &Value, db: &kanmon_core::mal::MalDb, p: &Policy) -
         ))
     } else {
         annotate(&mut d, "_kanmonGuard", &res.removed);
+        if let Some(b) = &base {
+            rewrite_tarballs(&mut d, b);
+        }
         let mut r = Reply::json(200, &d);
         r.decisions = filtered(Eco::Npm, name, &res.removed, "パッケージ情報");
         r
@@ -698,7 +728,15 @@ mod tests {
     }
 
     fn req<'a>(path: &'a str) -> Req<'a> {
-        Req { method: "GET", path, host: "127.0.0.1:18873", accept: "", content_type: "", body: b"" }
+        Req {
+            method: "GET",
+            path,
+            host: "127.0.0.1:18873",
+            accept: "",
+            user_agent: "npm/10.9.9 node/v22",
+            content_type: "",
+            body: b"",
+        }
     }
 
     fn body(r: &mut Reply) -> Vec<u8> {
@@ -812,6 +850,34 @@ mod tests {
         ] {
             assert_eq!(handle(&st, &f, &req(p)).status, 404, "{p}");
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn tarball_urls_for_pnpm_and_yarn() {
+        let d = std::env::temp_dir().join(format!("kg-npmua-{}", std::process::id()));
+        let st = state(&d);
+        let f = npm_fake();
+        let tb = |ua: &str| {
+            let mut r = handle(&st, &f, &Req { user_agent: ua, ..req("/npm/is-number") });
+            let v: Value = serde_json::from_slice(&body(&mut r)).unwrap();
+            v["versions"]["7.0.0"]["dist"]["tarball"].as_str().unwrap().to_string()
+        };
+        // npm・bun・yarn 1 は上流のまま（npm は取得先に置き換える。bun・yarn 1 はロックファイルに URL を書くので向け直さない）
+        for ua in ["npm/10.9.9 node/v22", "Bun/1.4.5", "yarn/1.22.22 npm/? node/v22.24.0 linux x64", ""] {
+            assert_eq!(tb(ua), "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz", "{ua}");
+        }
+        // pnpm と yarn 2 以降（got）は guard の /npm/ に向け直す
+        for ua in ["pnpm/10.28.0 npm/? node/v22.24.0 linux x64", "got (https://github.com/sindresorhus/got)"] {
+            assert_eq!(tb(ua), "http://127.0.0.1:18873/npm/is-number/-/is-number-7.0.0.tgz", "{ua}");
+        }
+        // 向け直した先で、判定と照合が働く
+        let mut r = handle(&st, &f, &req("/npm/is-number/-/is-number-7.0.0.tgz"));
+        assert_eq!((r.status, body(&mut r)), (200, b"good".to_vec()));
+        // 上流以外の URL（別のレジストリ）は触らない
+        let mut v = json!({"versions": {"1.0.0": {"dist": {"tarball": "https://example.org/x/-/x-1.0.0.tgz"}}}});
+        rewrite_tarballs(&mut v, "http://127.0.0.1:18873/npm/");
+        assert_eq!(v["versions"]["1.0.0"]["dist"]["tarball"], "https://example.org/x/-/x-1.0.0.tgz");
         let _ = std::fs::remove_dir_all(&d);
     }
 
