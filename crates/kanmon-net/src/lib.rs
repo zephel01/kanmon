@@ -1,6 +1,6 @@
 //! レジストリ（PyPI・npm）からの取得。kanmonctl inspect（v0.5.0〜）と kanmon-guard（v0.5.10〜）が共有する。
 //!
-//! - https のみ。許可するホストは pypi.org・files.pythonhosted.org・registry.npmjs.org だけ。
+//! - https のみ。許可するホストは pypi.org・files.pythonhosted.org・registry.npmjs.org・rubygems.org だけ。
 //!   リダイレクトは自分で判定し、許可リストの外へは行かない
 //! - TLS の検証は外さない。同梱のルート証明書に加え、OS に入っている証明書（社内の TLS 検査の証明書等。
 //!   `SSL_CERT_FILE` も効く）も信頼する
@@ -11,7 +11,21 @@ use anyhow::{anyhow, bail, Result};
 use std::io::{Read, Write};
 use std::time::Duration;
 
-pub const ALLOWED_HOSTS: &[&str] = &["pypi.org", "files.pythonhosted.org", "registry.npmjs.org"];
+pub const ALLOWED_HOSTS: &[&str] = &["pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "rubygems.org"];
+
+/// そのまま中継した応答（RubyGems の `/versions` 等。v0.5.19）
+#[derive(Debug, Default)]
+pub struct Relayed {
+    pub status: u16,
+    /// 中継してよい応答の見出し（小文字の名前）だけ
+    pub headers: Vec<(String, String)>,
+}
+
+/// 中継で上流へ渡してよい要求の見出し（範囲の取得と、変わっていなければ 304 のため）
+pub const RELAY_REQ_HEADERS: &[&str] = &["range", "if-none-match", "if-modified-since", "if-range"];
+/// 中継で利用者へ返してよい応答の見出し
+pub const RELAY_RESP_HEADERS: &[&str] =
+    &["content-range", "accept-ranges", "etag", "last-modified", "repr-digest", "content-type"];
 
 /// 上流が 2xx・3xx 以外を返した（404 等を呼び出し側で見分けるため）
 #[derive(Debug)]
@@ -47,6 +61,19 @@ pub trait Fetcher: Send + Sync {
         let d = self.get(url, max)?;
         out.write_all(&d)?;
         Ok(d.len() as u64)
+    }
+
+    /// そのまま中継する（GET か HEAD。`req` は `RELAY_REQ_HEADERS` のものだけ渡す。リダイレクトはたどらない）。
+    /// 206・304・416 等もエラーにせず、状態番号と許した見出しを返す。本文は `out` に書く（HEAD は書かない）
+    fn relay(
+        &self,
+        _url: &str,
+        _head: bool,
+        _req: &[(&str, &str)],
+        _max: u64,
+        _out: &mut dyn Write,
+    ) -> Result<Relayed> {
+        bail!("中継は使えません")
     }
 
     /// POST（npm audit の問い合わせの中継）。状態番号と本文を返す
@@ -172,6 +199,32 @@ impl Fetcher for HttpFetcher {
         copy_limited(self.open(url, None)?.into_reader(), max, out)
     }
 
+    fn relay(&self, url: &str, head: bool, req: &[(&str, &str)], max: u64, out: &mut dyn Write) -> Result<Relayed> {
+        if !allowed_url(url) {
+            bail!("許可していない取得先です: {url}");
+        }
+        let mut r = if head { self.agent.head(url) } else { self.agent.get(url) };
+        // 範囲は圧縮前のバイトで数えるので、圧縮しないで受け取る
+        r = r.set("Accept-Encoding", "identity");
+        for (k, v) in req {
+            if RELAY_REQ_HEADERS.contains(&k.to_ascii_lowercase().as_str()) && !v.is_empty() && v.len() <= 200 {
+                r = r.set(k, v);
+            }
+        }
+        let resp = match r.call() {
+            Ok(x) => x,
+            Err(ureq::Error::Status(_, x)) => x,
+            Err(e) => return Err(anyhow!("取得できません: {e}")),
+        };
+        let status = resp.status();
+        let headers =
+            RELAY_RESP_HEADERS.iter().filter_map(|h| resp.header(h).map(|v| (h.to_string(), v.to_string()))).collect();
+        if !head {
+            copy_limited(resp.into_reader(), max, out)?;
+        }
+        Ok(Relayed { status, headers })
+    }
+
     fn post(&self, url: &str, content_type: &str, body: &[u8], max: u64) -> Result<(u16, Vec<u8>)> {
         if !allowed_url(url) {
             bail!("許可していない送り先です: {url}");
@@ -197,6 +250,8 @@ mod tests {
         assert!(allowed_url("https://pypi.org/pypi/x/json"));
         assert!(allowed_url("https://files.pythonhosted.org/packages/a/b.whl"));
         assert!(allowed_url("https://REGISTRY.npmjs.org/x"));
+        assert!(allowed_url("https://rubygems.org/info/rack"));
+        assert!(!allowed_url("https://index.rubygems.org.evil.example/x"));
         assert!(!allowed_url("http://pypi.org/x"));
         assert!(!allowed_url("https://pypi.org.evil.example/x"));
         assert!(!allowed_url("https://user@pypi.org/x"));

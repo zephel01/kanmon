@@ -160,8 +160,13 @@ fn handle(s: UnixStream, list: &[u32], tx: &SyncSender<GuardMsg>, caps: &Capture
                         let _ = w.write_all(b"ok\n");
                     }
                 }
-                if let Err(TrySendError::Full(_)) = tx.try_send(m) {
-                    dropped += 1;
+                // 止めた判定は捨てない（受け手が詰まっていたら待つ）。ほかは詰まっていたら捨てる
+                match tx.try_send(m) {
+                    Err(TrySendError::Full(m)) if matches!(m, GuardMsg::Decision { block: true, .. }) => {
+                        let _ = tx.send(m);
+                    }
+                    Err(TrySendError::Full(_)) => dropped += 1,
+                    _ => {}
                 }
             }
             Err(_) => dropped += 1,

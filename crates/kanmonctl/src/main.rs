@@ -108,6 +108,9 @@ enum GuardCmd {
         /// yarn 2 以降も向ける（~/.yarnrc.yml の npmRegistryServer を書く。v0.5.18）
         #[arg(long)]
         yarn: bool,
+        /// bundler と gem も向ける（~/.bundle/config の rubygems.org の mirror と ~/.gemrc の :sources:。v0.5.19）
+        #[arg(long)]
+        bundler: bool,
         /// 書き換えずに、書き換えた後の中身を表示する
         #[arg(long)]
         dry_run: bool,
@@ -726,8 +729,8 @@ fn main() -> Result<()> {
         }
         Cmd::Guard { cmd } => {
             let code = match cmd {
-                GuardCmd::Setup { port, npm_only, pip_only, uv, yarn, dry_run } => {
-                    guardcmd::run_setup(port, !pip_only, !npm_only, uv, yarn, dry_run)
+                GuardCmd::Setup { port, npm_only, pip_only, uv, yarn, bundler, dry_run } => {
+                    guardcmd::run_setup(port, !pip_only, !npm_only, uv, yarn, bundler, dry_run)
                 }
                 GuardCmd::Remove => guardcmd::run_remove(),
                 GuardCmd::Status { port } => guardcmd::run_status(port),

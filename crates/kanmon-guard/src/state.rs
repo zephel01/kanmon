@@ -224,6 +224,20 @@ impl State {
         })
     }
 
+    /// RubyGems の compact index の `/info/<名前>`（上流のまま。文字列として持つ）。無ければ None（v0.5.19）
+    pub fn gem_info(&self, f: &dyn Fetcher, name: &str) -> Result<Option<Arc<Value>>> {
+        let max = self.cfg.max_meta;
+        self.cached(&format!("gem:{name}"), || match f.get(&format!("https://rubygems.org/info/{name}"), max) {
+            Ok(b) => {
+                let t = String::from_utf8(b).context("compact index を文字として読めません")?;
+                let n = t.len() as u64;
+                Ok(Some((Value::String(t), n)))
+            }
+            Err(e) if kanmon_net::status_of(&e) == Some(404) => Ok(None),
+            Err(e) => Err(e),
+        })
+    }
+
     /// 作業用の一時ファイル（自分だけが読み書きでき、作ってすぐ名前を消す）
     pub fn temp_file(&self) -> Result<std::fs::File> {
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};

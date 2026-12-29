@@ -69,10 +69,29 @@ detections:
         - not: { field: process.parent_chain, op: in, value: [kanmon-guard], ci: true }
         - not: { field: process.name, op: in, value: [kanmon-guard], ci: true }
 
+  - id: G1r
+    name: guard_bypass_rubygems
+    points: 60
+    # bundler・gem は guard setup --bundler で mirror か :sources: を書いた人だけが対象（v0.5.19）。kanmond が
+    # ~/.bundle/config か ~/.gemrc に guard の取得先があるのを見たときだけ kanmon.guard_rubygems が true になる
+    description: bundler・gem を kanmon guard に向ける設定なのに、ruby が rubygems.org へ直接つないだ（mirror の外の source・--source の指定・設定の書き換え等）
+    kinds: [connect]
+    when:
+      all:
+        - { field: kanmon.guard_active, op: eq, value: true }
+        - { field: kanmon.guard_rubygems, op: eq, value: true }
+        - { field: destination.domain, op: in, value: [rubygems.org, index.rubygems.org], ci: true }
+        - any:
+            - { field: process.name, op: in, value: [ruby, bundle, bundler, gem], ci: true }
+            - { field: process.parent_chain, op: in, value: [bundle, bundler, gem], ci: true }
+            - { field: process.script, op: regex, value: "(^|/)(bundle|bundler|gem)$" }
+        - not: { field: process.parent_chain, op: in, value: [kanmon-guard], ci: true }
+        - not: { field: process.name, op: in, value: [kanmon-guard], ci: true }
+
   - id: G2
     name: guard_config_changed
     points: 30
-    description: kanmon guard を使う設定なのに、npm・pip・uv・yarn の取得先が guard 以外に変わった（または guard の行が消えた）
+    description: kanmon guard を使う設定なのに、npm・pip・uv・yarn・bundler・gem の取得先が guard 以外に変わった（または guard の行が消えた）
     kinds: [persistence]
     when:
       all:
@@ -81,7 +100,7 @@ detections:
         - any:
             - all:
                 - { field: kanmon.persist.change, op: in, value: [added, changed] }
-                - not: { field: kanmon.persist.detail, op: regex, value: "^(registry|index-url|proxy-index:kanmon-guard|npmRegistryServer)=http://(127\\.0\\.0\\.1|localhost):18873/" }
+                - not: { field: kanmon.persist.detail, op: regex, value: "^(registry|index-url|proxy-index:kanmon-guard|npmRegistryServer|mirror\\.https://rubygems\\.org|source)=http://(127\\.0\\.0\\.1|localhost):18873/" }
             - all:
                 - { field: kanmon.persist.change, op: eq, value: removed }
                 - { field: kanmon.persist.detail, op: regex, value: "^(registry|index-url|proxy-index:kanmon-guard)=http://(127\\.0\\.0\\.1|localhost):18873/" }

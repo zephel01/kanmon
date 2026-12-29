@@ -40,7 +40,7 @@ kanmon は端末から出入りする通信を 1 本ずつ調べて、次の 2 �
 - 📈 **いつもの形との違い**：プロセスごとに「いつも使う宛先・時間帯・起動する子・送信量」を覚え、形が安定しているのに違う動きをしたときに点数を付けます。毎日新しい宛先へ行くブラウザなどは対象にしないので、「初めての宛先」だけで判定するより誤検知が少なくなります
 - 🛰️ **宛先の回線の種類**：宛先の AS を手元のデータで引き、クラウド・CDN・住宅用回線を見分けます。ブラウザ以外が住宅用回線（踏み台にされた PC など）へ直接つなぐ、名前を引かずに IP へ直結する、いつもと違う AS へつなぐ、といった形に点数を付けます。国は記録するだけで判定には使いません。データは週 1 回、[kanmon-data](https://github.com/zephel01/kanmon-data) から取ります（元データは iptoasn.com）
 - ☠️ **既知の悪性パッケージとの照合**：OpenSSF Malicious Packages（npm・PyPI・RubyGems・Go・crates.io・Packagist）の一覧を毎日 kanmon-data から取り、署名を確かめて手元に置きます。`kanmonctl inspect` は一覧に載る版を取得もダウンロードもせずに critical にし、`kanmonctl mal check` で照合だけもできます。パッケージの名前を外に送りません
-- 🚧 **入れる前に止める（kanmon guard）**：手元で動くレジストリの代理（127.0.0.1 だけ）に npm・pnpm・yarn・pip・uv（uv は試験的）を向けると、既知の悪性パッケージと公開直後（既定 3 日）の版を、入れる前に止めます。確かめられないときも止めます。TLS は開かず、独自の証明書もシステム拡張も入れません。判定は手元で行い、誰が頼んだか（Claude Code・Codex の配下の npm 等）まで記録します。guard を通らずにレジストリへ直接つないだら知らせます。通した版は記録しておき、後から悪性の一覧に載ったら知らせます（`npx`・`uvx` のようにロックファイルが残らない取得も）
+- 🚧 **入れる前に止める（kanmon guard）**：手元で動くレジストリの代理（127.0.0.1 だけ）に npm・pnpm・yarn・pip・uv（uv は試験的）・bundler・gem を向けると、既知の悪性パッケージと公開直後（既定 3 日）の版を、入れる前に止めます。確かめられないときも止めます。TLS は開かず、独自の証明書もシステム拡張も入れません。判定は手元で行い、誰が頼んだか（Claude Code・Codex の配下の npm 等）まで記録します。guard を通らずにレジストリへ直接つないだら知らせます。通した版は記録しておき、後から悪性の一覧に載ったら知らせます（`npx`・`uvx` のようにロックファイルが残らない取得も）
 - 🧠 **ローカル LLM のモデルの検査**：Hugging Face のキャッシュ・Ollama・LM Studio に新しいモデルが増えたら、ファイルの持ち主のユーザーで [hf-model-audit](https://github.com/zephel01/hf-model-audit) に調べさせ、末尾に隠された実行ファイルやテンプレートに仕込まれた指示を知らせます。危険なモデルがある間は、モデルの実行環境やエージェントの配下の通信の点数を上げます
 - 🧪 **試してから入れる（kanmonctl try）**：npm・pip・uv の導入を、ネットワークを切ったコンテナ（OrbStack・Docker・Podman）の中で一度試し、外への接続・認証情報の置き場（おとりの偽物を置く）の読み込み・通信のコマンド・導入時のスクリプトを記録して、危険 / 要確認 / OK を出します。OK なら同じロックファイルで手元に入れます
 - 🔒 **ロックファイルの照合**：作業フォルダの package-lock・pnpm-lock・yarn.lock・uv.lock・poetry.lock・requirements.txt・Gemfile.lock・go.sum・Cargo.lock・composer.lock を見張り、固定された版を既知の悪性パッケージの一覧と照合します。一覧は毎日更新されるので、入れた時点では無害だった版が後から悪性と分かったときも知らせます。git や別のホストからの取得、guard の URL の残りも拾います。読むだけで、ネットワークにも出ません
@@ -173,7 +173,7 @@ detections:
         - { field: process.parent_chain, op: in, value: [npm, pip, pip3, uv, cargo] }
         - { field: process.name, op: in, value: [sh, bash, curl, wget] }
 ```
-同梱ルールは 130 件です。一般的な手口（S1〜S18）、開発者を狙う手口（D1〜D12：遠隔操作ソフト、トンネル、開発サーバーの公開、パッケージ導入時の通信、持ち出し先のサービス、AI CLI の非公式な宛先、ブロックチェーンの RPC など）、DNS の改ざん（N1〜N6：hosts の書き換え、DNS サーバーの変更、DoH での照合など）、送信量（V1〜V9）、居座り（P1〜P7・PW）、仕込みと送信の結び付け（C1・C2）、いつもの形との違い（A1〜A5）、宛先の回線の種類（R1・R2）、パッケージの更新の検査（I1〜I26・IC1〜IC6）、kanmon guard（G1〜G6・G1t・G1u）、モデルの検査（M1〜M5）、ロックファイルの照合（L1〜L4）を含みます。書き方と、ルールから参照できるフィールドは [docs/detections.md](docs/detections.md) にあります。
+同梱ルールは 131 件です。一般的な手口（S1〜S18）、開発者を狙う手口（D1〜D12：遠隔操作ソフト、トンネル、開発サーバーの公開、パッケージ導入時の通信、持ち出し先のサービス、AI CLI の非公式な宛先、ブロックチェーンの RPC など）、DNS の改ざん（N1〜N6：hosts の書き換え、DNS サーバーの変更、DoH での照合など）、送信量（V1〜V9）、居座り（P1〜P7・PW）、仕込みと送信の結び付け（C1・C2）、いつもの形との違い（A1〜A5）、宛先の回線の種類（R1・R2）、パッケージの更新の検査（I1〜I26・IC1〜IC6）、kanmon guard（G1〜G6・G1r・G1t・G1u）、モデルの検査（M1〜M5）、ロックファイルの照合（L1〜L4）を含みます。書き方と、ルールから参照できるフィールドは [docs/detections.md](docs/detections.md) にあります。
 
 ## Python の起動の仕掛け（.pth）を確かめる
 2026 年 11 月の agent-framework（PyPI）のように、`.pth` に 1 行足すだけで Python の起動のたびにコードが動きます。手元の `.pth` は次で一覧にできます（読むだけ）。
@@ -203,7 +203,7 @@ kanmonctl guard status           # 動いているか、一覧の件数、自分
 sudo kanmonctl guard pause 15m   # 急ぐときの一時的な素通し（最長 60 分。悪性の一覧とハッシュは見続ける）
 kanmonctl guard remove           # 前の値に戻す
 ```
-guard はパッケージ情報から止める版を消し、`latest` を残った版に付け替えます。ロックファイルで版が固定されていても、tarball・配布ファイルを渡す前にもう一度判定し、レジストリの記録したハッシュと照合します。ロックファイルの取得先は `registry.npmjs.org` のまま残ります。止めたもの（G3・G3m）、悪性の版を外したもの（G5）、素通し（G4）は通知と履歴に出ます。kanmond の設定で `[guard] enabled = true` にすると、guard を通らずにレジストリへ直接つないだとき（G1）と、取得先の設定が変わったとき（G2）も知らせます。uv は `kanmonctl guard setup --uv` で対象にできます（v0.5.15、試験的。uv の proxy-index を使い、uv.lock には元の URL が残ります。uv 0.14 で確認）。pnpm は `~/.npmrc` で、yarn 2 以降は `kanmonctl guard setup --yarn` で tarball まで guard を通ります。bun と yarn 1 はパッケージ情報だけが guard を通ります（v0.5.18）。詳しくは [docs/guard.md](docs/guard.md)。
+guard はパッケージ情報から止める版を消し、`latest` を残った版に付け替えます。ロックファイルで版が固定されていても、tarball・配布ファイルを渡す前にもう一度判定し、レジストリの記録したハッシュと照合します。ロックファイルの取得先は `registry.npmjs.org` のまま残ります。止めたもの（G3・G3m）、悪性の版を外したもの（G5）、素通し（G4）は通知と履歴に出ます。kanmond の設定で `[guard] enabled = true` にすると、guard を通らずにレジストリへ直接つないだとき（G1）と、取得先の設定が変わったとき（G2）も知らせます。uv は `kanmonctl guard setup --uv` で対象にできます（v0.5.15、試験的。uv の proxy-index を使い、uv.lock には元の URL が残ります。uv 0.14 で確認）。pnpm は `~/.npmrc` で、yarn 2 以降は `kanmonctl guard setup --yarn` で tarball まで guard を通ります。bun と yarn 1 はパッケージ情報だけが guard を通ります（v0.5.18）。bundler と gem は `kanmonctl guard setup --bundler` で対象にできます（v0.5.19。Gemfile.lock には rubygems.org が残ります）。詳しくは [docs/guard.md](docs/guard.md)。
 
 ## ローカル LLM のモデルを調べる
 ```bash
@@ -281,7 +281,7 @@ sudo kanmonctl export --hours 24 > shared.jsonl  # 伏せたログ。--domains m
 - [x] uv も kanmon guard の対象にする（v0.5.15、試験的。`guard setup --uv`）
 - [x] guard が通した版を記録し、悪性の一覧の更新で照合し直す（v0.5.16、G6）
 - [x] pnpm・yarn 2 以降の tarball も guard を通す（v0.5.18。`guard setup --yarn`）
-- [ ] RubyGems・bundler の guard（v0.5.19 予定）
+- [x] RubyGems・bundler の guard（v0.5.19。`guard setup --bundler`）
 - [ ] AI エージェントのスキル・MCP サーバー：一覧の作成、更新ごとの検査（agent-files-audit を呼ぶ）、MCP サーバーの通信と子プロセスの検知（v0.5.20 予定）
 - [ ] エディタの拡張機能（VS Code・Cursor・Open VSX）：入っている拡張と公開の削除・悪性の一覧の照合（v0.5.21 予定）
 - [ ] Web サーバー向けのルール（PHP・WordPress）：Web サーバーのプロセスからのシェルの起動・見慣れない宛先・公開フォルダへの新しい .php（v0.5.22 予定）

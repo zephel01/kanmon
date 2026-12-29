@@ -40,7 +40,7 @@ pub const UV_INDEX_NAME: &str = "kanmon-guard";
 pub fn is_guard_url(v: &str) -> bool {
     let v = v.trim();
     (v.starts_with("http://127.0.0.1:") || v.starts_with("http://localhost:"))
-        && (v.contains("/npm") || v.contains("/pypi/simple") || v.contains("/uv/simple"))
+        && (v.contains("/npm") || v.contains("/pypi/simple") || v.contains("/uv/simple") || v.contains("/rubygems"))
 }
 
 /// 素通しのファイルの既定（kanmon-guard の既定と同じ）
@@ -383,6 +383,14 @@ fn overrides(cwd: &Path) -> Vec<String> {
             }
         }
     }
+    if let Ok(t) = std::fs::read_to_string(cwd.join(".bundle/config")) {
+        for v2 in t.lines().filter_map(bundle_mirror_of).filter(|x| !is_guard_url(x)) {
+            v.push(format!(
+                "{} の rubygems.org の mirror {v2} は guard を通りません（上書きしていません）",
+                cwd.join(".bundle/config").display()
+            ));
+        }
+    }
     if let Ok(t) = std::fs::read_to_string(cwd.join(".yarnrc.yml")) {
         for v2 in t.lines().filter_map(yarn_registry_of).filter(|x| !is_guard_url(x)) {
             v.push(format!(
@@ -492,7 +500,170 @@ fn yarn_previous(backup: &str) -> Option<String> {
     backup.lines().filter_map(yarn_registry_of).find(|v| !is_guard_url(v))
 }
 
-pub fn run_setup(port: u16, npm: bool, pip: bool, uv: bool, yarn: bool, dry_run: bool) -> Result<i32> {
+// ---------------------------------------------------------------- RubyGems（bundler・gem、v0.5.19）
+
+/// bundler と gem の取得先（guard の `/rubygems/`）
+pub fn gem_url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/rubygems/")
+}
+
+/// bundler の mirror の設定のキー（`bundle config set --global mirror.https://rubygems.org …` が書く形）
+const BUNDLE_MIRROR_KEY: &str = "BUNDLE_MIRROR__HTTPS://RUBYGEMS__ORG/";
+/// setup が `.gemrc` に足した印（`# kanmon guard` か、元の値つきの `# kanmon guard: <元>`）
+const GEM_MARK: &str = "# kanmon guard";
+
+/// bundler のユーザー全体の設定（`BUNDLE_USER_CONFIG`、`BUNDLE_USER_HOME/config`、無ければ `~/.bundle/config`）
+pub fn bundle_config(home: &Path) -> PathBuf {
+    if let Some(p) = std::env::var_os("BUNDLE_USER_CONFIG").filter(|v| !v.is_empty()) {
+        return PathBuf::from(p);
+    }
+    if let Some(p) = std::env::var_os("BUNDLE_USER_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(p).join("config");
+    }
+    home.join(".bundle/config")
+}
+
+/// gem の設定（`GEMRC` は使わず `~/.gemrc`。gem が読む既定の場所）
+pub fn gemrc(home: &Path) -> PathBuf {
+    home.join(".gemrc")
+}
+
+fn bundle_mirror_of(line: &str) -> Option<String> {
+    let v = line.strip_prefix(BUNDLE_MIRROR_KEY)?.strip_prefix(':')?;
+    Some(v.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
+}
+
+/// bundler の設定の rubygems.org の mirror を `url` にする（無ければ足す）。ほかの行はそのまま
+pub fn set_bundle_mirror(text: &str, url: &str) -> String {
+    let line = format!("{BUNDLE_MIRROR_KEY}: \"{url}\"");
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let mut done = false;
+    for l in lines.iter_mut() {
+        if bundle_mirror_of(l).is_some() {
+            *l = line.clone();
+            done = true;
+        }
+    }
+    if !done {
+        if lines.iter().all(|l| l.trim().is_empty()) {
+            lines = vec!["---".into()];
+        }
+        lines.push(line);
+    }
+    join(&lines)
+}
+
+/// bundler の設定の guard の mirror を外す。`previous` があればその値に戻す
+pub fn unset_bundle_mirror(text: &str, previous: Option<&str>) -> String {
+    let mut out = vec![];
+    for l in text.lines() {
+        match bundle_mirror_of(l) {
+            Some(v) if is_guard_url(&v) => {
+                if let Some(p) = previous {
+                    out.push(format!("{BUNDLE_MIRROR_KEY}: \"{p}\""));
+                }
+            }
+            _ => out.push(l.to_string()),
+        }
+    }
+    if out.iter().all(|l| l.trim().is_empty() || l.trim() == "---") {
+        return String::new();
+    }
+    join(&out)
+}
+
+pub fn bundle_points_to_guard(text: &str) -> bool {
+    text.lines().filter_map(bundle_mirror_of).any(|v| is_guard_url(&v))
+}
+
+fn bundle_previous(backup: &str) -> Option<String> {
+    backup.lines().filter_map(bundle_mirror_of).find(|v| !is_guard_url(v))
+}
+
+/// `:sources:` の要素（`- <url>`。印やコメントは外す）
+fn gem_source_of(line: &str) -> Option<String> {
+    let v = line.trim_start().strip_prefix("- ")?;
+    let v = v.split(" #").next().unwrap_or(v).trim().trim_matches(|c| c == '"' || c == '\'');
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+fn is_rubygems_org(u: &str) -> bool {
+    matches!(u.trim_end_matches('/'), "https://rubygems.org" | "http://rubygems.org" | "https://www.rubygems.org")
+}
+
+/// `.gemrc` の `:sources:` の rubygems.org を guard に替える（無ければ `:sources:` を足す）。
+/// 替えた要素・足した行には印を付ける。1 行の形（`:sources: [..]`）は書き換えない（None）
+pub fn set_gem_sources(text: &str, url: &str) -> Option<String> {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let Some(i) = lines.iter().position(|l| l.starts_with(":sources:")) else {
+        if lines.iter().all(|l| l.trim().is_empty()) {
+            lines = vec!["---".into()];
+        }
+        lines.push(format!(":sources:  {GEM_MARK}"));
+        lines.push(format!("- {url}  {GEM_MARK}"));
+        return Some(join(&lines));
+    };
+    let rest = lines[i][":sources:".len()..].split(" #").next().unwrap_or("").trim().to_string();
+    if !rest.is_empty() {
+        return None;
+    }
+    let items: Vec<usize> = (i + 1..lines.len()).take_while(|&j| gem_source_of(&lines[j]).is_some()).collect();
+    if items.iter().any(|&j| gem_source_of(&lines[j]).is_some_and(|v| is_guard_url(&v))) {
+        return Some(join(&lines));
+    }
+    let mut replaced = false;
+    for &j in &items {
+        if let Some(v) = gem_source_of(&lines[j]).filter(|v| is_rubygems_org(v)) {
+            lines[j] = format!("- {url}  {GEM_MARK}: {v}");
+            replaced = true;
+        }
+    }
+    if !replaced {
+        lines.insert(i + 1, format!("- {url}  {GEM_MARK}"));
+    }
+    Some(join(&lines))
+}
+
+/// `.gemrc` から setup の書いたものを外す（替えた要素は元の値に戻す）
+pub fn unset_gem_sources(text: &str) -> String {
+    let mut out = vec![];
+    for l in text.lines() {
+        if l.ends_with(GEM_MARK) {
+            continue;
+        }
+        if let Some((head, orig)) = l.split_once(&format!("  {GEM_MARK}: ")) {
+            if gem_source_of(head).is_some_and(|v| is_guard_url(&v)) {
+                out.push(format!("- {orig}"));
+                continue;
+            }
+        }
+        out.push(l.to_string());
+    }
+    if out.iter().all(|l| l.trim().is_empty() || l.trim() == "---") {
+        return String::new();
+    }
+    join(&out)
+}
+
+pub fn gem_points_to_guard(text: &str) -> bool {
+    let mut in_sources = false;
+    for l in text.lines() {
+        if l.starts_with(":sources:") {
+            in_sources = true;
+            continue;
+        }
+        if in_sources {
+            match gem_source_of(l) {
+                Some(v) if is_guard_url(&v) => return true,
+                Some(_) => {}
+                None => in_sources = false,
+            }
+        }
+    }
+    false
+}
+
+pub fn run_setup(port: u16, npm: bool, pip: bool, uv: bool, yarn: bool, bundler: bool, dry_run: bool) -> Result<i32> {
     refuse_root()?;
     let h = home()?;
     if npm {
@@ -513,6 +684,22 @@ pub fn run_setup(port: u16, npm: bool, pip: bool, uv: bool, yarn: bool, dry_run:
                 }
             }
         }
+    }
+    if bundler {
+        let p = bundle_config(&h);
+        let old = std::fs::read_to_string(&p).unwrap_or_default();
+        report_change(&p, &old, &set_bundle_mirror(&old, &gem_url(port)), dry_run)?;
+        let g = gemrc(&h);
+        let old = std::fs::read_to_string(&g).unwrap_or_default();
+        match set_gem_sources(&old, &gem_url(port)) {
+            Some(new) => report_change(&g, &old, &new, dry_run)?,
+            None => println!(
+                "{}：:sources: が 1 行の形なので書き換えません。手で {} を先頭に足し、https://rubygems.org/ を外してください",
+                g.display(),
+                gem_url(port)
+            ),
+        }
+        println!("bundler：Gemfile の source \"https://rubygems.org\" が guard を通ります（Gemfile.lock には rubygems.org が残ります）。ほかの source は通りません");
     }
     if yarn {
         let p = yarn_rc(&h);
@@ -556,6 +743,9 @@ pub fn run_setup(port: u16, npm: bool, pip: bool, uv: bool, yarn: bool, dry_run:
         }
         if !yarn {
             println!("yarn 2 以降も guard に向けるには：kanmonctl guard setup --yarn（~/.yarnrc.yml に書きます）");
+        }
+        if !bundler {
+            println!("bundler・gem も guard に向けるには：kanmonctl guard setup --bundler（~/.bundle/config と ~/.gemrc に書きます）");
         }
         if npm {
             println!("pnpm は ~/.npmrc を読むので、npm と同じく guard を通ります。bun と yarn 1 は、パッケージ情報だけが guard を通り、tarball は直接取ります（G1t で知らせます。docs/guard.md）");
@@ -641,6 +831,25 @@ pub fn run_remove() -> Result<i32> {
                 p.display(),
                 prev.map(|v| format!("（前の値 {v} に戻しました）")).unwrap_or_default()
             );
+        }
+    }
+    let bp = bundle_config(&h);
+    if let Ok(old) = std::fs::read_to_string(&bp) {
+        let prev = std::fs::read_to_string(backup_path(&bp)).ok().and_then(|b| bundle_previous(&b));
+        let new = unset_bundle_mirror(&old, prev.as_deref());
+        if new != old {
+            write_file(&bp, &new)?;
+            changed += 1;
+            println!("{}：guard の mirror を外しました", bp.display());
+        }
+    }
+    let gp = gemrc(&h);
+    if let Ok(old) = std::fs::read_to_string(&gp) {
+        let new = unset_gem_sources(&old);
+        if new != old {
+            write_file(&gp, &new)?;
+            changed += 1;
+            println!("{}：guard の取得先を外しました", gp.display());
         }
     }
     let yp = yarn_rc(&h);
@@ -743,6 +952,16 @@ pub fn run_status(port: u16) -> Result<i32> {
     );
     if npm_ok {
         println!("pnpm：guard を通る（~/.npmrc）／bun・yarn 1：パッケージ情報だけ guard を通る（tarball は直接）");
+    }
+    let b_ok = std::fs::read_to_string(bundle_config(&h)).map(|t| bundle_points_to_guard(&t)).unwrap_or(false);
+    let g_ok = std::fs::read_to_string(gemrc(&h)).map(|t| gem_points_to_guard(&t)).unwrap_or(false);
+    println!(
+        "bundler：{}／gem：{}",
+        if b_ok { "guard を通る" } else { "guard を通らない" },
+        if g_ok { "guard を通る" } else { "guard を通らない" }
+    );
+    if !b_ok || !g_ok {
+        println!("  （kanmonctl guard setup --bundler）");
     }
     for w in overrides(&std::env::current_dir().unwrap_or_default()) {
         println!("注意：{w}");
@@ -866,6 +1085,46 @@ mod tests {
         backup_once(&p).unwrap();
         assert_eq!(std::fs::read_to_string(backup_path(&p)).unwrap(), "a\n");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn bundler_and_gemrc_edit() {
+        let url = gem_url(18873);
+        // bundler：無ければ足し、remove で消える。前の値があれば戻す
+        let t = set_bundle_mirror("", &url);
+        assert_eq!(t, "---\nBUNDLE_MIRROR__HTTPS://RUBYGEMS__ORG/: \"http://127.0.0.1:18873/rubygems/\"\n");
+        assert!(bundle_points_to_guard(&t));
+        assert_eq!(unset_bundle_mirror(&t, None), "");
+        let orig =
+            "---\nBUNDLE_PATH: \"vendor\"\nBUNDLE_MIRROR__HTTPS://RUBYGEMS__ORG/: \"https://gems.example.com\"\n";
+        let t = set_bundle_mirror(orig, &url);
+        assert!(t.contains(
+            "BUNDLE_PATH: \"vendor\"\nBUNDLE_MIRROR__HTTPS://RUBYGEMS__ORG/: \"http://127.0.0.1:18873/rubygems/\""
+        ));
+        assert_eq!(unset_bundle_mirror(&t, bundle_previous(orig).as_deref()), orig);
+        // gem：:sources: が無ければ足す（印つき）。remove で元に戻る
+        let t = set_gem_sources(":backtrace: false\n", &url).unwrap();
+        assert_eq!(
+            t,
+            ":backtrace: false\n:sources:  # kanmon guard\n- http://127.0.0.1:18873/rubygems/  # kanmon guard\n"
+        );
+        assert!(gem_points_to_guard(&t));
+        assert_eq!(unset_gem_sources(&t), ":backtrace: false\n");
+        // rubygems.org を guard に替え、remove で戻す。ほかの取得先はそのまま
+        let orig = "---\n:sources:\n- https://rubygems.org/\n- https://gems.example.com/\n:update_sources: true\n";
+        let t = set_gem_sources(orig, &url).unwrap();
+        assert!(t.contains(":sources:\n- http://127.0.0.1:18873/rubygems/  # kanmon guard: https://rubygems.org/\n- https://gems.example.com/\n"), "{t}");
+        assert!(gem_points_to_guard(&t));
+        assert_eq!(unset_gem_sources(&t), orig);
+        // rubygems.org が無ければ先頭に足す。2 回目は変えない
+        let t = set_gem_sources(":sources:\n- https://gems.example.com/\n", &url).unwrap();
+        assert!(
+            t.starts_with(":sources:\n- http://127.0.0.1:18873/rubygems/  # kanmon guard\n- https://gems.example.com/")
+        );
+        assert_eq!(set_gem_sources(&t, &url).unwrap(), t);
+        // 1 行の形は書き換えない
+        assert!(set_gem_sources(":sources: [https://rubygems.org/]\n", &url).is_none());
+        assert!(!gem_points_to_guard(":sources:\n- https://rubygems.org/\n"));
     }
 
     #[test]

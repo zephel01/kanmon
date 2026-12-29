@@ -19,6 +19,7 @@ kanmonctl guard setup
 kanmonctl guard setup --dry-run # 書き換えた後の中身を見るだけ
 kanmonctl guard setup --uv      # uv も向ける（uv.toml に proxy-index を書く。試験的。v0.5.15）
 kanmonctl guard setup --yarn    # yarn 2 以降も向ける（~/.yarnrc.yml に書く。v0.5.18）
+kanmonctl guard setup --bundler # bundler と gem も向ける（~/.bundle/config と ~/.gemrc に書く。v0.5.19）
 
 # 3. 迂回の見張り（G1・G2）を使うなら、kanmond の設定で [guard] enabled = true にして再起動
 
@@ -128,6 +129,24 @@ npm 以外の npm のツールも、パッケージ情報は guard から取り�
 - **yarn 2 以降の設定**：`kanmonctl guard setup --yarn` が `~/.yarnrc.yml` に `npmRegistryServer` と、`unsafeHttpWhitelist` の 127.0.0.1 を書きます（yarn は http の取得先を、ここに載った名前にしか許しません）。足した行には `# kanmon guard` の印を付け、`remove` はその行だけを外して前の値に戻します。プロジェクトの `.yarnrc.yml` に `npmRegistryServer` があると、そちらが使われます（`setup`・`status` が注意を出します）
 - **bun と yarn 1**：guard が URL を向け直すと、ロックファイルに `http://127.0.0.1:…` を書いてしまいます（guard の無い人や CI がそのロックファイルで取れなくなる）。そのため向け直していません。止める版はパッケージ情報から外すので入れられませんが、tarball のハッシュの照合・通した版の記録（G6）・ロックファイルで固定された版の止めは効きません。kanmond の `[guard] enabled = true` のとき、tarball の直接の取得を **G1t**（+30）で記録します（迂回とは見分けられないので、G1 より低い点）
 
+## RubyGems（bundler・gem、v0.5.19）
+
+bundler と gem は、どちらも compact index で取得します（bundler 4.0・RubyGems 3.5 で確認）。guard は `/rubygems/` の下で次のように扱います。
+
+| パス | 中身 | guard の扱い |
+|---|---|---|
+| `/versions` | 全 gem の版の一覧（約 25 MB。2 回目からは Range と ETag の差分） | 中身を変えずに中継する（Range・If-None-Match を上流へ渡し、206・304・ETag を返す） |
+| `/info/<名前>` | 版ごとの依存・sha256・公開日時 | 止める版（悪性・公開から日が浅い・公開日時が分からない）の行を外す |
+| `/gems/<名前>-<版>.gem` | 本体 | `/info` の公開日時で判定してから、`/info` の sha256 と照合して渡す |
+| `/quick/Marshal.4.8/…`・`/specs.4.8.gz` 等 | gemspec と一覧 | 中継する（本体ではないので、入れる段階の `/gems/` で止める） |
+
+- **設定**：`kanmonctl guard setup --bundler` が、`~/.bundle/config` に rubygems.org の mirror（`bundle config set --global mirror.https://rubygems.org …` と同じ形）を、`~/.gemrc` の `:sources:` に guard を書きます。`:sources:` の rubygems.org は guard に替え、元の値を印（`# kanmon guard: …`）に残すので、`remove` で戻ります。`:sources:` が 1 行の形（`[..]`）のときは書き換えずに手順を出します
+- **ロックファイル**：mirror なので、Gemfile.lock には `remote: https://rubygems.org/` が残ります（guard の URL は残りません）
+- **止まり方**：止める版は `/info` から外れるので、`bundle lock`・`gem install` は「見つからない」で止まります。Gemfile.lock で版が固定されていても、bundler は版の一覧に無いものとして入れません。`.gem` を直接頼んだときは 403 です
+- **`/info` の中身の sha-256**：rubygems.org は `/info` に中身の sha-256（`repr-digest`）を付けます。guard は中身を変えるのでこれを返しません（返すと bundler が「checksum が合わない」と止まります）。`/versions` に載っている確認用の値とも合わなくなりますが、bundler・gem の動きは変わりません（確認済み）。代わりに、返した中身の MD5 を ETag として付けます（bundler 1.x は ETag を中身の MD5 と照らし、合わなければ止まるため。macOS 標準の bundler 1.17.2）
+- **名前**：RubyGems は大文字と小文字で別の gem ですが、悪性の一覧の照合は大文字小文字を区別しません（ロックファイルの照合と同じ。止める側に倒れる）
+- **対象**：Gemfile の `source "https://rubygems.org"` だけです。ほかの `source`（社内の gem サーバー等）と `git:`・`path:` の依存は guard を通りません
+
 ## 後から悪性と分かった版（v0.5.16）
 
 悪性の一覧に載るのは、見つかって報告されてからです。公開直後の版を待つ（クールダウン）のをすり抜けて通した版が、後から一覧に載ることがあります。ロックファイルの照合（v0.5.12）は一覧の更新のたびに照合し直しますが、`npx`・`uvx`・グローバルな導入（`npm i -g`・`pip install --user`）のようにロックファイルが残らない取得は、そこでは拾えません。
@@ -143,8 +162,9 @@ npm 以外の npm のツールも、パッケージ情報は guard から取り�
 
 - **G1**（+60）：npm・pnpm・yarn・pip の本体か配下が、`registry.npmjs.org`・`pypi.org`・`files.pythonhosted.org` へ直接つないだ。`--registry` の指定、プロジェクトの `.npmrc`、環境変数での上書き、設定の書き換えで起きます。宛先の名前は DNS・SNI の観測で付けるので、名前が分からない接続（社内の代理の中を通るもの等）には当たりません。また、kanmond は接続の一覧を一定の間隔（既定 0.5 秒）で見るので、1 秒に満たずに終わる直接の取得（小さな `npm install` 等）は捉えられないことがあります（Mac の実機で確認。止めるのは guard 自身の判定なので、こちらはこの限界を受けません）
 - **G1u**（+60、v0.5.15）：uv を guard に向けた（誰かの `uv.toml` に guard の proxy-index がある）のに、uv の本体か配下が `pypi.org`・`files.pythonhosted.org` へ直接つないだ。`--index` の指定、設定の書き換え、proxy-index を読めない古い uv で起きる。uv を向けていなければ当たらない（G1 は uv を対象外のまま）
+- **G1r**（+60、v0.5.19）：bundler・gem を guard に向けた（`~/.bundle/config` の mirror か `~/.gemrc` の `:sources:` が guard）のに、ruby（bundle・gem）が `rubygems.org` へ直接つないだ。mirror の外の source、`--source` の指定、設定の書き換えで起きる
 - **G1t**（+30、v0.5.18）：bun が `registry.npmjs.org` へ、yarn が `registry.yarnpkg.com` へ直接つないだ（tarball の直接の取得。上の「pnpm・yarn・bun」）。yarn 2 以降の既定の取得先も `registry.yarnpkg.com` なので、`setup --yarn` をしていない yarn 2 以降の迂回もここに入ります
-- **G2**（+30）：`~/.npmrc` の `registry=`・pip.conf の `index-url`・`uv.toml` の guard の proxy-index・`~/.yarnrc.yml` の `npmRegistryServer` が guard 以外に変わった、または guard の行が消えた（居座りの走査で読む。既定 1 時間ごと）
+- **G2**（+30）：`~/.npmrc` の `registry=`・pip.conf の `index-url`・`uv.toml` の guard の proxy-index・`~/.yarnrc.yml` の `npmRegistryServer`・`~/.bundle/config` の rubygems.org の mirror・`~/.gemrc` の `:sources:` が guard 以外に変わった、または guard の行が消えた（居座りの走査で読む。既定 1 時間ごと）
 
 `npm publish`・`npm login` は guard を通らないので、レジストリへ直接行ってください（G1 が出ます）。
 
@@ -154,7 +174,8 @@ npm 以外の npm のツールも、パッケージ情報は guard から取り�
 - **guard を通さずに入れたもの**：後から悪性と分かっても G6 にはならない（記録が無いため）。ロックファイルの照合で補う
 - bun・yarn 1 の tarball（パッケージ情報だけが guard を通る。上の「pnpm・yarn・bun」）
 - bun の `bunfig.toml` の取得先（`~/.npmrc` を読むので、`bunfig.toml` で別の取得先を書いた場合は guard を通らない）
-- RubyGems・Go・Composer・コンテナ・Git や URL を直接指定した依存
+- Gemfile の rubygems.org 以外の `source`・`git:`・`path:` の依存
+- Go・Composer・crates.io・コンテナ・Git や URL を直接指定した依存
 - 設定を無視して直接つなぐツール（G1 で知らせるだけで、止めはしません。止めるのは eBPF・Network Extension の段階）
 
 ## guard の起動引数

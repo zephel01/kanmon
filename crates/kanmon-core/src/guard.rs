@@ -453,6 +453,7 @@ pub fn parse_msg(line: &str) -> Result<GuardMsg> {
             let ok_name = match eco {
                 Eco::Npm => valid_npm_name(&name),
                 Eco::Pypi => valid_pypi_name(&name),
+                Eco::Rubygems => valid_gem_name(&name),
                 // guard がまだ扱わないエコシステムの知らせは受けない
                 _ => false,
             };
@@ -524,6 +525,95 @@ pub fn pypi_html(doc: &Value, project: &str) -> String {
     s
 }
 
+// ---------------------------------------------------------------- RubyGems（compact index、v0.5.19）
+
+/// RubyGems の gem の名前として使える形か（英数字と `._-`、200 文字まで）
+pub fn valid_gem_name(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 200
+        && !n.starts_with(['.', '-'])
+        && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// `/info/<名前>` の 1 行（`<版>[-<platform>] <依存>|checksum:<sha256>,ruby:…,created_at:<時刻>`）
+#[derive(Debug, Clone, PartialEq)]
+pub struct GemInfoLine {
+    /// platform も含めた版（`1.2.3`、`1.2.3-java`）。`.gem` のファイル名の後ろと同じ
+    pub full: String,
+    /// 一覧と照合する版（platform を外したもの。RubyGems の版に `-` は使えない）
+    pub version: String,
+    pub sha256: Option<String>,
+    pub created: Option<i64>,
+}
+
+pub fn parse_gem_info_line(line: &str) -> Option<GemInfoLine> {
+    let line = line.trim_end();
+    if line.is_empty() || line == "---" {
+        return None;
+    }
+    let full = line.split(' ').next()?.to_string();
+    if full.is_empty() || !full.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
+        return None;
+    }
+    let version = full.split('-').next().unwrap_or(&full).to_string();
+    let meta = line.rsplit_once('|').map(|(_, m)| m).unwrap_or("");
+    let mut sha256 = None;
+    let mut created = None;
+    for kv in meta.split(',') {
+        if let Some(v) = kv.strip_prefix("checksum:") {
+            let v = v.trim().to_ascii_lowercase();
+            if v.len() == 64 && v.chars().all(|c| c.is_ascii_hexdigit()) {
+                sha256 = Some(v);
+            }
+        } else if let Some(v) = kv.strip_prefix("created_at:") {
+            created = parse_time(v.trim());
+        }
+    }
+    Some(GemInfoLine { full, version, sha256, created })
+}
+
+/// `/info/<名前>` から止める版の行を外す。(残した本文, 外した版と理由, 残した版の数)
+pub fn filter_gem_info(text: &str, name: &str, mal: &MalDb, p: &Policy) -> (String, Vec<(String, Reason)>, usize) {
+    let mut out = String::with_capacity(text.len());
+    let mut removed = vec![];
+    let mut kept = 0;
+    for line in text.lines() {
+        match parse_gem_info_line(line) {
+            Some(g) => match judge(mal, Eco::Rubygems, name, &g.version, g.created, p) {
+                Some(r) => removed.push((g.full, r)),
+                None => {
+                    kept += 1;
+                    out.push_str(line);
+                    out.push('\n');
+                }
+            },
+            None => {
+                // 見出し（---）と空行はそのまま
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    (out, removed, kept)
+}
+
+/// `/info/<名前>` の中から、platform も含めた版が一致する行
+pub fn gem_info_entry(text: &str, full: &str) -> Option<GemInfoLine> {
+    text.lines().filter_map(parse_gem_info_line).find(|g| g.full == full)
+}
+
+/// `.gem` のファイル名（`<名前>-<版>[-<platform>].gem`）から、(名前, platform も含めた版) の候補。
+/// 名前にも `-` が入るので、`-` の後ろが数字で始まる位置ごとに分ける（前のものほど名前が短い）
+pub fn gem_file_candidates(file: &str) -> Vec<(String, String)> {
+    let Some(stem) = file.strip_suffix(".gem") else { return vec![] };
+    stem.match_indices('-')
+        .map(|(i, _)| (&stem[..i], &stem[i + 1..]))
+        .filter(|(n, v)| valid_gem_name(n) && v.starts_with(|c: char| c.is_ascii_digit()))
+        .map(|(n, v)| (n.to_string(), v.to_string()))
+        .take(4)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -538,6 +628,49 @@ mod tests {
 
     fn pol() -> Policy {
         Policy { cooldown_s: 3 * DAY, now: parse_time("2026-12-27T00:00:00Z").unwrap() }
+    }
+
+    #[test]
+    fn rubygems_info() {
+        let p = pol();
+        let db = MalDb::parse("KMAL1\t1\t1\nrubygems\track\tMAL-R\tv=3.1.8\n").unwrap();
+        let info = "---\n3.1.7 |checksum:AA00000000000000000000000000000000000000000000000000000000000001,created_at:2024-07-11T01:00:00Z\n\
+3.1.8 |checksum:aa00000000000000000000000000000000000000000000000000000000000002,created_at:2024-10-14T01:00:00Z\n\
+3.1.8-java |checksum:aa00000000000000000000000000000000000000000000000000000000000003,created_at:2024-10-14T01:00:00Z\n\
+3.2.9 webrick:>= 1.0&< 2|checksum:aa00000000000000000000000000000000000000000000000000000000000004,ruby:>= 2.4.0,created_at:2026-12-26T12:00:00Z\n\
+1.0.0 |checksum:aa00000000000000000000000000000000000000000000000000000000000005\n";
+        let g = parse_gem_info_line("3.2.9 webrick:>= 1.0&< 2|checksum:AB00000000000000000000000000000000000000000000000000000000000004,ruby:>= 2.4.0,created_at:2026-12-26T12:00:00Z").unwrap();
+        assert_eq!((g.full.as_str(), g.version.as_str()), ("3.2.9", "3.2.9"));
+        assert_eq!(g.sha256.as_deref(), Some("ab00000000000000000000000000000000000000000000000000000000000004"));
+        assert_eq!(g.created, parse_time("2026-12-26T12:00:00Z"));
+        assert_eq!(parse_gem_info_line("3.1.8-java |checksum:x").unwrap().version, "3.1.8");
+        assert!(parse_gem_info_line("---").is_none());
+        let (out, removed, kept) = filter_gem_info(info, "rack", &db, &p);
+        // 悪性の 3.1.8（platform 付きも）、公開から 1 日の 3.2.9、公開日時の無い 1.0.0 を外す
+        assert_eq!(
+            removed.iter().map(|(v, r)| (v.as_str(), r.code())).collect::<Vec<_>>(),
+            [("3.1.8", "malicious"), ("3.1.8-java", "malicious"), ("3.2.9", "cooldown"), ("1.0.0", "no_time")]
+        );
+        assert_eq!(kept, 1);
+        assert!(out.starts_with("---\n3.1.7 |"));
+        assert_eq!(out.lines().count(), 2);
+        assert_eq!(gem_info_entry(info, "3.1.8-java").unwrap().version, "3.1.8");
+        assert!(gem_info_entry(info, "9.9.9").is_none());
+        // 名前は大文字小文字を区別せずに照合する（一覧の照合と同じ。止める側に倒れる）
+        assert!(judge(&db, Eco::Rubygems, "Rack", "3.1.8", Some(0), &Policy { cooldown_s: 0, now: 0 }).is_some());
+    }
+
+    #[test]
+    fn rubygems_file_names() {
+        assert_eq!(gem_file_candidates("rack-3.1.8.gem"), [("rack".into(), "3.1.8".into())]);
+        assert_eq!(
+            gem_file_candidates("net-http-2-0.1.0-java.gem"),
+            [("net-http".into(), "2-0.1.0-java".into()), ("net-http-2".into(), "0.1.0-java".into())]
+        );
+        assert!(gem_file_candidates("rack.gem").is_empty());
+        assert!(gem_file_candidates("rack-3.1.8.tgz").is_empty());
+        assert!(valid_gem_name("ruby_parser") && valid_gem_name("activesupport") && valid_gem_name("rack-test"));
+        assert!(!valid_gem_name("../x") && !valid_gem_name("a/b") && !valid_gem_name("-x") && !valid_gem_name(""));
     }
 
     #[test]
@@ -660,6 +793,7 @@ mod tests {
             r#"{"v":2,"type":"pause","ts":1,"until":9}"#,
             r#"{"v":1,"type":"decision","ts":1,"eco":"npm","name":"../x","reason":"ok"}"#,
             r#"{"v":1,"type":"decision","ts":1,"eco":"cargo","name":"x","reason":"ok"}"#,
+            r#"{"v":1,"type":"decision","ts":1,"eco":"rubygems","name":"a/b","reason":"ok"}"#,
             r#"{"v":1,"type":"decision","ts":1,"eco":"npm","name":"x","reason":"rm -rf"}"#,
             r#"{"v":1,"type":"decision","ts":1,"eco":"npm","name":"x","version":"1 2","reason":"ok"}"#,
             "not json",
@@ -667,6 +801,9 @@ mod tests {
             assert!(parse_msg(bad).is_err(), "{bad}");
         }
         assert!(parse_msg(&format!(r#"{{"v":1,"type":"pause","ts":1,"until":9,"p":"{}"}}"#, "a".repeat(5000))).is_err());
+        // RubyGems の判定も受ける（v0.5.19）
+        let m = parse_msg(r#"{"v":1,"type":"decision","ts":5,"eco":"rubygems","name":"rack","version":"3.1.8","block":true,"reason":"malicious","id":"MAL-TEST-0103","what":"file"}"#).unwrap();
+        assert!(matches!(m, GuardMsg::Decision { eco: Eco::Rubygems, block: true, .. }));
     }
 
     #[test]

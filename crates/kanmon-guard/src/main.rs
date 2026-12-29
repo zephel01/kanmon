@@ -112,6 +112,10 @@ fn serve_one(st: &State, f: &dyn kanmon_net::Fetcher, ev: &events::Sender, mut r
             .unwrap_or_default()
     };
     let (host, accept, ctype, ua) = (hv("Host"), hv("Accept"), hv("Content-Type"), hv("User-Agent"));
+    // 中継で上流へ渡す見出し（RubyGems の /versions の差分取得のため）
+    let relay_vals: Vec<(&str, String)> =
+        kanmon_net::RELAY_REQ_HEADERS.iter().map(|h| (*h, hv(h))).filter(|(_, v)| !v.is_empty()).collect();
+    let relay: Vec<(&str, &str)> = relay_vals.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let method = rq.method().as_str().to_string();
     let url = rq.url().to_string();
     let path = url.split('?').next().unwrap_or("").to_string();
@@ -121,6 +125,7 @@ fn serve_one(st: &State, f: &dyn kanmon_net::Fetcher, ev: &events::Sender, mut r
         let ours = path.starts_with("/npm/")
             || path.starts_with("/pypi/")
             || path.starts_with("/uv/")
+            || path.starts_with("/rubygems/")
             || path.strip_prefix('/').is_some_and(handler::npm_root_tarball);
         if ours && first_seen(p) {
             ev.announce(p, st.now());
@@ -140,6 +145,7 @@ fn serve_one(st: &State, f: &dyn kanmon_net::Fetcher, ev: &events::Sender, mut r
             accept: &accept,
             user_agent: &ua,
             content_type: &ctype,
+            relay: &relay,
             body: &body,
         },
     );
@@ -163,7 +169,12 @@ fn serve_one(st: &State, f: &dyn kanmon_net::Fetcher, ev: &events::Sender, mut r
         }
         ev.send(events::decision_line(d, port, now));
     }
-    let hs = vec![header("Content-Type", reply.ctype), header("Cache-Control", "no-store")];
+    let mut hs = vec![header("Content-Type", reply.ctype), header("Cache-Control", "no-store")];
+    for (k, v) in &reply.headers {
+        if let Ok(h) = tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()) {
+            hs.push(h);
+        }
+    }
     let res = match reply.body {
         Body::Bytes(b) => {
             let mut r = tiny_http::Response::from_data(b).with_status_code(reply.status);

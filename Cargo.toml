@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/kanmon-core", "crates/kanmon-net", "crates/kanmond", "crates/kanmonctl", "crates/kanmon-guard"]
 
 [workspace.package]
-version = "0.5.18"
+version = "0.5.19"
 edition = "2021"
 license = "Apache-2.0"
 rust-version = "1.88"
@@ -18,6 +18,7 @@ regex = "1"
 ipnet = "2"
 psl = "2"
 sha2 = "0.10"
+md-5 = "0.10"
 hex = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 rusqlite = { version = "0.32", features = ["bundled"] }

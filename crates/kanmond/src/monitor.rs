@@ -40,6 +40,8 @@ pub struct Monitor {
     sig_logged: std::collections::HashSet<String>,
     /// 利用者の uv.toml に guard の proxy-index がある（直近の仕込みの走査の結果。G1u の前提）
     guard_uv: bool,
+    /// bundler・gem が guard を通る設定か（G1r の前提。v0.5.19）
+    guard_rubygems: bool,
     store: Store,
     jsonl: JsonlWriter,
     dets: DetectionSet,
@@ -317,6 +319,7 @@ impl Monitor {
             ids: IdCache::default(),
             sig_logged: Default::default(),
             guard_uv: false,
+            guard_rubygems: false,
             store,
             jsonl,
             dets,
@@ -407,6 +410,7 @@ impl Monitor {
             self.store.meta_get("persist.snapshot").ok().flatten().and_then(|s| serde_json::from_str(&s).ok());
         if let Some(items) = snap {
             self.guard_uv = guard_uv_of(&items);
+            self.guard_rubygems = guard_rubygems_of(&items);
         }
         loop {
             if let Err(e) = self.tick() {
@@ -906,6 +910,7 @@ impl Monitor {
         e.kanmon.learning = learning;
         e.kanmon.guard_active = self.cfg.guard.enabled;
         e.kanmon.guard_uv = self.cfg.guard.enabled && self.guard_uv;
+        e.kanmon.guard_rubygems = self.cfg.guard.enabled && self.guard_rubygems;
         // 宛先の名前（DNS 応答・SNI から）
         if let (Some(r), Some(d)) = (s.remote, e.destination.as_mut()) {
             if let Some(n) = self.names.lookup(Some(s.local), r, now_s) {
@@ -1729,6 +1734,7 @@ impl Monitor {
     fn persist_result(&mut self, items: Vec<kanmon_core::persist::Item>) {
         // uv も guard に向けているか（G1u の前提）。誰かの uv.toml に guard の proxy-index があれば true
         self.guard_uv = guard_uv_of(&items);
+        self.guard_rubygems = guard_rubygems_of(&items);
         use kanmon_core::persist;
         let old: Option<Vec<persist::Item>> =
             self.store.meta_get("persist.snapshot").ok().flatten().and_then(|s| serde_json::from_str(&s).ok());
@@ -1789,6 +1795,7 @@ impl Monitor {
         e.kanmon.learning = learning;
         e.kanmon.guard_active = self.cfg.guard.enabled;
         e.kanmon.guard_uv = self.cfg.guard.enabled && self.guard_uv;
+        e.kanmon.guard_rubygems = self.cfg.guard.enabled && self.guard_rubygems;
         e.kanmon.persist = Some(ev::PersistFacts {
             kind: c.item.kind.clone(),
             change: c.change.clone(),
@@ -1980,6 +1987,7 @@ impl Monitor {
         e.kanmon.learning = learning;
         e.kanmon.guard_active = self.cfg.guard.enabled;
         e.kanmon.guard_uv = self.cfg.guard.enabled && self.guard_uv;
+        e.kanmon.guard_rubygems = self.cfg.guard.enabled && self.guard_rubygems;
         if let Some(p) = client {
             e.process = p;
         }
@@ -2094,6 +2102,7 @@ impl Monitor {
             e.kanmon.learning = learning;
             e.kanmon.guard_active = self.cfg.guard.enabled;
             e.kanmon.guard_uv = self.cfg.guard.enabled && self.guard_uv;
+            e.kanmon.guard_rubygems = self.cfg.guard.enabled && self.guard_rubygems;
             e.kanmon.guard = Some(facts);
             let mut v = serde_json::to_value(&e)?;
             let out = scoring::apply(&mut v, &self.dets, &self.rules, &self.cfg.thresholds);
@@ -2281,6 +2290,19 @@ fn is_model_host(d: &str) -> bool {
 fn seen_by(p: &ev::Process) -> String {
     let Some(name) = p.name.as_deref().filter(|n| !n.is_empty()) else { return String::new() };
     std::iter::once(name).chain(p.parent_chain.iter().take(3).map(String::as_str)).collect::<Vec<_>>().join(" ← ")
+}
+
+/// bundler か gem が guard に向いているか（居座りの走査が読んだ ~/.bundle/config・~/.gemrc から）
+fn guard_rubygems_of(items: &[kanmon_core::persist::Item]) -> bool {
+    items.iter().any(|i| {
+        i.kind == "pkg_registry"
+            && ["mirror.https://rubygems.org=", "source="].iter().any(|k| {
+                i.detail.strip_prefix(k).is_some_and(|u| {
+                    (u.starts_with("http://127.0.0.1:") || u.starts_with("http://localhost:"))
+                        && u.contains("/rubygems")
+                })
+            })
+    })
 }
 
 fn guard_uv_of(items: &[kanmon_core::persist::Item]) -> bool {

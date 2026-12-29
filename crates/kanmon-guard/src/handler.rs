@@ -49,11 +49,19 @@ pub struct Reply {
     pub ctype: &'static str,
     pub body: Body,
     pub decisions: Vec<Decision>,
+    /// 中継した上流の見出し（RubyGems の `/versions` の ETag・Content-Range 等。v0.5.19）
+    pub headers: Vec<(String, String)>,
 }
 
 impl Reply {
     fn json(status: u16, v: &Value) -> Self {
-        Reply { status, ctype: "application/json", body: Body::Bytes(v.to_string().into_bytes()), decisions: vec![] }
+        Reply {
+            status,
+            ctype: "application/json",
+            body: Body::Bytes(v.to_string().into_bytes()),
+            decisions: vec![],
+            headers: vec![],
+        }
     }
     fn error(status: u16, msg: &str) -> Self {
         Self::json(status, &json!({"error": format!("kanmon guard: {msg}")}))
@@ -74,6 +82,8 @@ pub struct Req<'a> {
     /// User-Agent（tarball の URL を guard に書き換えるツールを見分ける。v0.5.18）
     pub user_agent: &'a str,
     pub content_type: &'a str,
+    /// 中継で上流へ渡す要求の見出し（Range・If-None-Match 等。RubyGems の `/versions`）
+    pub relay: &'a [(&'a str, &'a str)],
     pub body: &'a [u8],
 }
 
@@ -197,13 +207,16 @@ pub fn handle(st: &State, f: &dyn Fetcher, r: &Req) -> Reply {
     if let Some(rest) = r.path.strip_prefix("/uv/packages/") {
         return uv_file(st, f, rest);
     }
+    if let Some(rest) = r.path.strip_prefix("/rubygems/") {
+        return rubygems(st, f, r, rest);
+    }
     // npm 10 の npx・npm pack（pacote）は、tarball の URL を `new URL(pathname, registry)` で組み直すため、
     // 設定した取得先のパス（/npm/）が落ちてルートに来る（`/<名前>/-/<ファイル>.tgz`）。npm の tarball の形のものだけ
     // /npm/ と同じ処理に回す（名前の確かめ・判定・ハッシュの照合はそのまま）。それ以外は扱わない
     if let Some(rest) = r.path.strip_prefix('/').filter(|p| npm_root_tarball(p)) {
         return npm(st, f, r, rest);
     }
-    Reply::error(404, "このパスは扱いません（/npm/・/pypi/simple/・/uv/simple/ を使ってください）")
+    Reply::error(404, "このパスは扱いません（/npm/・/pypi/simple/・/uv/simple/・/rubygems/ を使ってください）")
 }
 
 /// ルートに来た npm の tarball の形か（kanmond に知らせるかの判断にも使う）（`<名前>/-/<ファイル>.tgz`、`@スコープ/<名前>/-/<ファイル>.tgz`）
@@ -230,7 +243,13 @@ fn npm(st: &State, f: &dyn Fetcher, r: &Req, rest: &str) -> Reply {
             return Reply::error(404, "扱わない問い合わせです");
         }
         return match f.post(&format!("{NPM_UP}/-/npm/v1/security/{sec}"), r.content_type, r.body, 16 << 20) {
-            Ok((code, b)) => Reply { status: code, ctype: "application/json", body: Body::Bytes(b), decisions: vec![] },
+            Ok((code, b)) => Reply {
+                status: code,
+                ctype: "application/json",
+                body: Body::Bytes(b),
+                decisions: vec![],
+                headers: vec![],
+            },
             Err(e) => Reply::error(502, &format!("上流に届きません: {e}")),
         };
     }
@@ -407,13 +426,20 @@ fn pypi_index(st: &State, f: &dyn Fetcher, r: &Req, raw: &str) -> Reply {
     };
     annotate(&mut d, "_kanmon_guard", &res.removed);
     let mut rep = if r.accept.contains(PYPI_JSON) {
-        Reply { status: 200, ctype: PYPI_JSON, body: Body::Bytes(d.to_string().into_bytes()), decisions: vec![] }
+        Reply {
+            status: 200,
+            ctype: PYPI_JSON,
+            body: Body::Bytes(d.to_string().into_bytes()),
+            decisions: vec![],
+            headers: vec![],
+        }
     } else {
         Reply {
             status: 200,
             ctype: "text/html; charset=utf-8",
             body: Body::Bytes(guard::pypi_html(&d, &project).into_bytes()),
             decisions: vec![],
+            headers: vec![],
         }
     };
     if res.kept == 0 && !res.removed.is_empty() {
@@ -510,8 +536,13 @@ fn uv_index(st: &State, f: &dyn Fetcher, r: &Req, raw: &str) -> Reply {
     };
     annotate(&mut d, "_kanmon_guard", &res.removed);
     // uv は JSON（PEP 691）を求める。HTML は返さない
-    let mut rep =
-        Reply { status: 200, ctype: PYPI_JSON, body: Body::Bytes(d.to_string().into_bytes()), decisions: vec![] };
+    let mut rep = Reply {
+        status: 200,
+        ctype: PYPI_JSON,
+        body: Body::Bytes(d.to_string().into_bytes()),
+        decisions: vec![],
+        headers: vec![],
+    };
     if res.kept == 0 && !res.removed.is_empty() {
         rep.decisions.push(all_removed(Eco::Pypi, &project, &res.removed));
     } else {
@@ -605,6 +636,152 @@ fn uv_file(st: &State, f: &dyn Fetcher, path: &str) -> Reply {
     )
 }
 
+// ---------------------------------------------------------------- RubyGems（compact index、v0.5.19）
+
+const GEM_UP: &str = "https://rubygems.org";
+
+/// bundler（mirror）と gem（sources）の取得先。compact index（bundler 4.0・RubyGems 3.5 で確認）：
+/// - `/versions`：全 gem の版の一覧（25 MB。2 回目からは Range と ETag の差分）。中身はそのまま中継する
+/// - `/info/<名前>`：版ごとの依存・sha256・公開日時。止める版の行を外す（中身の sha-256 の見出しは付けない）
+/// - `/gems/<名前>-<版>.gem`：判定してから、`/info` の sha256 と照合して渡す（ロックファイルで固定した版もここで止まる）
+/// - `/quick/Marshal.4.8/…`・`/specs.4.8.gz` 等：gemspec と一覧。本体ではないので中継する（入れる段階の `/gems/` で止める）
+fn rubygems(st: &State, f: &dyn Fetcher, r: &Req, rest: &str) -> Reply {
+    if r.method != "GET" && r.method != "HEAD" {
+        return Reply::error(405, "GET と HEAD だけを扱います");
+    }
+    let head = r.method == "HEAD";
+    match rest {
+        "versions" => return gem_relay(st, f, "versions", head, r.relay, "text/plain; charset=utf-8"),
+        "specs.4.8.gz" | "latest_specs.4.8.gz" | "prerelease_specs.4.8.gz" => {
+            return gem_relay(st, f, rest, head, &[], "application/octet-stream")
+        }
+        _ => {}
+    }
+    if let Some(file) = rest.strip_prefix("quick/Marshal.4.8/") {
+        if file.ends_with(".gemspec.rz") && !file.contains('/') && file.len() <= 300 {
+            return gem_relay(st, f, rest, head, &[], "application/octet-stream");
+        }
+        return Reply::error(404, "見つかりません");
+    }
+    if let Some(name) = rest.strip_prefix("info/") {
+        if head {
+            return Reply::error(405, "GET だけを扱います");
+        }
+        return gem_info(st, f, name);
+    }
+    if let Some(file) = rest.strip_prefix("gems/") {
+        if head {
+            return Reply::error(405, "GET だけを扱います");
+        }
+        return gem_file(st, f, file);
+    }
+    // bundler の古い API（/api/v1/dependencies）等は扱わない（bundler は compact index か一覧に切り替える）
+    Reply::error(404, "このパスは扱いません（/rubygems/versions・info・gems・quick）")
+}
+
+/// 中身を変えずに中継する（`/versions` は Range と ETag も）
+fn gem_relay(st: &State, f: &dyn Fetcher, path: &str, head: bool, req: &[(&str, &str)], ctype: &'static str) -> Reply {
+    let url = format!("{GEM_UP}/{path}");
+    let res = (|| -> Result<(kanmon_net::Relayed, std::fs::File)> {
+        let mut file = st.temp_file()?;
+        let rel = f.relay(&url, head, req, st.cfg.max_file, &mut file)?;
+        file.flush()?;
+        file.rewind()?;
+        Ok((rel, file))
+    })();
+    match res {
+        Ok((rel, file)) => Reply {
+            status: rel.status,
+            ctype,
+            body: if head { Body::Bytes(vec![]) } else { Body::File(file) },
+            decisions: vec![],
+            headers: rel.headers.into_iter().filter(|(k, _)| k != "content-type").collect(),
+        },
+        Err(e) => Reply::error(502, &format!("上流に届きません: {e:#}")),
+    }
+}
+
+fn gem_info(st: &State, f: &dyn Fetcher, name: &str) -> Reply {
+    if !guard::valid_gem_name(name) {
+        return Reply::error(400, "名前の形が正しくありません");
+    }
+    let (p, db) = match ready(st) {
+        Ok(x) => x,
+        Err(m) => return unverifiable(Eco::Rubygems, name, None, "meta", &m),
+    };
+    let text = match st.gem_info(f, name) {
+        Ok(Some(t)) => t,
+        Ok(None) => return Reply::error(404, "見つかりません"),
+        Err(e) => return unverifiable(Eco::Rubygems, name, None, "meta", &format!("上流に届きません: {e:#}")),
+    };
+    let (out, removed, kept) = guard::filter_gem_info(text.as_str().unwrap_or(""), name, &db, &p);
+    // bundler 1.x は ETag を中身の MD5（引用符つき）と照らし、合わなければ止まる（macOS 標準の bundler 1.17.2 で確認）。
+    // 新しい bundler は中身の sha-256（repr-digest）を見るので、こちらは付けない（上流の値は外した後の中身と合わない）
+    let etag = {
+        use md5::Digest as _;
+        format!("\"{:x}\"", md5::Md5::digest(out.as_bytes()))
+    };
+    let mut rep = Reply {
+        status: 200,
+        ctype: "text/plain; charset=utf-8",
+        body: Body::Bytes(out.into_bytes()),
+        decisions: vec![],
+        headers: vec![("etag".into(), etag)],
+    };
+    rep.decisions = if kept == 0 && !removed.is_empty() {
+        vec![all_removed(Eco::Rubygems, name, &removed)]
+    } else {
+        filtered(Eco::Rubygems, name, &removed, "版の一覧")
+    };
+    rep.decisions.truncate(20);
+    rep
+}
+
+fn gem_file(st: &State, f: &dyn Fetcher, file: &str) -> Reply {
+    let cands = guard::gem_file_candidates(file);
+    if cands.is_empty() || file.contains('/') || file.len() > 300 {
+        return Reply::error(400, "ファイル名の形が正しくありません");
+    }
+    let (p, db) = match ready(st) {
+        Ok(x) => x,
+        Err(m) => return unverifiable(Eco::Rubygems, &cands[0].0, None, "file", &m),
+    };
+    // 名前の候補ごとに /info を引き、platform も含めた版が載っているものを使う
+    let mut found = None;
+    for (name, full) in &cands {
+        match st.gem_info(f, name) {
+            Ok(Some(t)) => {
+                if let Some(g) = guard::gem_info_entry(t.as_str().unwrap_or(""), full) {
+                    found = Some((name.clone(), g));
+                    break;
+                }
+            }
+            Ok(None) => {}
+            Err(e) => return unverifiable(Eco::Rubygems, name, None, "file", &format!("上流に届きません: {e:#}")),
+        }
+    }
+    let Some((name, g)) = found else { return Reply::error(404, "版の一覧にない gem です") };
+    if let Some(r) = guard::judge(&db, Eco::Rubygems, &name, &g.version, g.created, &p) {
+        return blocked(Eco::Rubygems, &name, Some(&g.version), "file", &r);
+    }
+    let Some(sha) = g.sha256 else {
+        return unverifiable(Eco::Rubygems, &name, Some(&g.version), "file", "版の一覧に sha256 がありません");
+    };
+    let paused = st.paused();
+    fetch_verified(
+        st,
+        f,
+        Eco::Rubygems,
+        &name,
+        &g.version,
+        &format!("{GEM_UP}/gems/{file}"),
+        Digest::Sha256Hex(sha),
+        "file",
+        paused,
+        "application/octet-stream",
+    )
+}
+
 // ---------------------------------------------------------------- 共通：取得とハッシュの照合
 
 struct Tee<'a> {
@@ -661,10 +838,11 @@ fn fetch_verified(
         what,
     };
     match res {
-        Ok(Some(file)) => Reply { status: 200, ctype, body: Body::File(file), decisions: vec![] }.with(match paused {
-            Some(p) => ok("paused", format!("一時的な素通し中（{} まで）", p.until_text())),
-            None => ok("ok", String::new()),
-        }),
+        Ok(Some(file)) => Reply { status: 200, ctype, body: Body::File(file), decisions: vec![], headers: vec![] }
+            .with(match paused {
+                Some(p) => ok("paused", format!("一時的な素通し中（{} まで）", p.until_text())),
+                None => ok("ok", String::new()),
+            }),
         Ok(None) => {
             Reply::error(502, "ハッシュが合いません（レジストリの記録と違うファイルが届きました）").with(Decision {
                 block: true,
@@ -709,6 +887,28 @@ mod tests {
         fn post(&self, url: &str, _: &str, body: &[u8], _: u64) -> Result<(u16, Vec<u8>)> {
             Ok((200, format!("{url} {}", body.len()).into_bytes()))
         }
+        fn relay(
+            &self,
+            url: &str,
+            head: bool,
+            req: &[(&str, &str)],
+            _: u64,
+            out: &mut dyn std::io::Write,
+        ) -> Result<kanmon_net::Relayed> {
+            let hs: Vec<String> = req.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            self.calls.lock().unwrap().push(format!("relay {url} head={head} {}", hs.join(" ")));
+            let Some(d) = self.m.get(url) else {
+                return Ok(kanmon_net::Relayed { status: 404, headers: vec![] });
+            };
+            let ranged = req.iter().any(|(k, _)| *k == "range");
+            if !head {
+                out.write_all(if ranged { &d[d.len() - 1..] } else { d })?;
+            }
+            Ok(kanmon_net::Relayed {
+                status: if ranged { 206 } else { 200 },
+                headers: vec![("etag".into(), "\"v1\"".into()), ("content-type".into(), "text/plain".into())],
+            })
+        }
     }
 
     const NOW: i64 = 1_798_329_600; // 2026-12-27T00:00:00Z
@@ -735,6 +935,7 @@ mod tests {
             accept: "",
             user_agent: "npm/10.9.9 node/v22",
             content_type: "",
+            relay: &[],
             body: b"",
         }
     }
@@ -878,6 +1079,111 @@ mod tests {
         let mut v = json!({"versions": {"1.0.0": {"dist": {"tarball": "https://example.org/x/-/x-1.0.0.tgz"}}}});
         rewrite_tarballs(&mut v, "http://127.0.0.1:18873/npm/");
         assert_eq!(v["versions"]["1.0.0"]["dist"]["tarball"], "https://example.org/x/-/x-1.0.0.tgz");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn gem_sha(d: &[u8]) -> String {
+        format!("{:x}", sha2::Sha256::digest(d))
+    }
+
+    fn gem_fake() -> (Fake, State, std::path::PathBuf) {
+        let d = std::env::temp_dir().join(format!("kg-gem-{}-{}", std::process::id(), rand_tag()));
+        let st = state(&d);
+        st.set_mal_for_test(
+            kanmon_core::mal::MalDb::parse(&format!("KMAL1\t{}\t1\nrubygems\track\tMAL-R\tv=3.1.8\n", NOW - 86_400))
+                .unwrap(),
+        );
+        let (g7, g8, g9) = (b"gem-3.1.7".to_vec(), b"gem-3.1.8".to_vec(), b"gem-3.2.9".to_vec());
+        let info = format!(
+            "---\n3.1.7 |checksum:{},created_at:2024-07-11T01:00:00Z\n3.1.8 |checksum:{},created_at:2024-10-14T01:00:00Z\n3.2.9 |checksum:{},created_at:2026-12-26T12:00:00Z\n3.1.6 |checksum:{},created_at:2024-05-01T01:00:00Z\n",
+            gem_sha(&g7),
+            gem_sha(&g8),
+            gem_sha(&g9),
+            gem_sha(b"other")
+        );
+        let mut m = HashMap::new();
+        m.insert("https://rubygems.org/info/rack".to_string(), info.into_bytes());
+        m.insert("https://rubygems.org/gems/rack-3.1.7.gem".to_string(), g7);
+        m.insert("https://rubygems.org/gems/rack-3.1.8.gem".to_string(), g8);
+        m.insert("https://rubygems.org/gems/rack-3.2.9.gem".to_string(), g9);
+        m.insert("https://rubygems.org/gems/rack-3.1.6.gem".to_string(), b"tampered".to_vec());
+        m.insert("https://rubygems.org/versions".to_string(), b"created_at: x\n---\nrack 3.1.8 abc\n".to_vec());
+        m.insert("https://rubygems.org/quick/Marshal.4.8/rack-3.1.7.gemspec.rz".to_string(), b"spec".to_vec());
+        (Fake { m, calls: Mutex::new(vec![]) }, st, d)
+    }
+
+    fn rand_tag() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        N.fetch_add(1, Ordering::Relaxed)
+    }
+
+    #[test]
+    fn rubygems_info_and_gems() {
+        let (f, st, d) = gem_fake();
+        // /info：悪性の 3.1.8 とクールダウン中の 3.2.9 を外す。中身の sha-256 の見出しは付けない
+        let mut r = handle(&st, &f, &req("/rubygems/info/rack"));
+        let t = String::from_utf8(body(&mut r)).unwrap();
+        assert_eq!(r.status, 200);
+        assert!(
+            t.starts_with("---\n3.1.7 |") && t.contains("\n3.1.6 |") && !t.contains("3.1.8") && !t.contains("3.2.9"),
+            "{t}"
+        );
+        // ETag は返した中身の MD5（bundler 1.x 用）。repr-digest は付けない
+        assert_eq!(r.headers.len(), 1);
+        assert_eq!(
+            r.headers[0],
+            ("etag".to_string(), format!("\"{:x}\"", <md5::Md5 as md5::Digest>::digest(t.as_bytes())))
+        );
+        assert_eq!(r.decisions.len(), 1);
+        assert_eq!((r.decisions[0].reason.as_str(), r.decisions[0].id.as_deref()), ("malicious", Some("MAL-R")));
+        // /gems：通す版は sha256 を照合して渡す
+        let mut r = handle(&st, &f, &req("/rubygems/gems/rack-3.1.7.gem"));
+        assert_eq!((r.status, body(&mut r)), (200, b"gem-3.1.7".to_vec()));
+        assert_eq!(
+            (r.decisions[0].eco, r.decisions[0].reason.as_str(), r.decisions[0].what),
+            (Eco::Rubygems, "ok", "file")
+        );
+        // ロックファイルで固定した悪性の版・クールダウン中の版は 403、中身の違うものは 502
+        let r = handle(&st, &f, &req("/rubygems/gems/rack-3.1.8.gem"));
+        assert_eq!((r.status, r.decisions[0].id.as_deref()), (403, Some("MAL-R")));
+        assert_eq!(handle(&st, &f, &req("/rubygems/gems/rack-3.2.9.gem")).status, 403);
+        let r = handle(&st, &f, &req("/rubygems/gems/rack-3.1.6.gem"));
+        assert_eq!((r.status, r.decisions[0].reason.as_str()), (502, "hash_mismatch"));
+        // 一覧にない版・形の違うもの
+        assert_eq!(handle(&st, &f, &req("/rubygems/gems/rack-9.9.9.gem")).status, 404);
+        assert_eq!(handle(&st, &f, &req("/rubygems/gems/rack.gem")).status, 400);
+        assert_eq!(handle(&st, &f, &req("/rubygems/info/..%2fx")).status, 400);
+        assert_eq!(handle(&st, &f, &req("/rubygems/api/v1/dependencies")).status, 404);
+        assert_eq!(handle(&st, &f, &Req { method: "POST", ..req("/rubygems/info/rack") }).status, 405);
+        assert_eq!(handle(&st, &f, &Req { method: "HEAD", ..req("/rubygems/gems/rack-3.1.7.gem") }).status, 405);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rubygems_relay() {
+        let (f, st, d) = gem_fake();
+        // /versions：中身を変えずに中継し、Range と If-None-Match を上流へ渡す。ETag 等は返す
+        let relay = [("range", "bytes=10-"), ("if-none-match", "\"v1\"")];
+        let mut r = handle(&st, &f, &Req { relay: &relay, ..req("/rubygems/versions") });
+        assert_eq!((r.status, body(&mut r)), (206, b"\n".to_vec()));
+        assert_eq!(r.headers, [("etag".to_string(), "\"v1\"".to_string())]);
+        assert!(
+            f.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c
+                    .contains("relay https://rubygems.org/versions head=false range=bytes=10- if-none-match=\"v1\""))
+        );
+        // gem の HEAD /versions
+        let mut r = handle(&st, &f, &Req { method: "HEAD", ..req("/rubygems/versions") });
+        assert_eq!((r.status, body(&mut r)), (200, vec![]));
+        // gemspec は中継（Range は渡さない）
+        let mut r = handle(&st, &f, &Req { relay: &relay, ..req("/rubygems/quick/Marshal.4.8/rack-3.1.7.gemspec.rz") });
+        assert_eq!((r.status, body(&mut r)), (200, b"spec".to_vec()));
+        assert!(f.calls.lock().unwrap().iter().any(|c| c.ends_with("rack-3.1.7.gemspec.rz head=false ")));
+        assert_eq!(handle(&st, &f, &req("/rubygems/quick/Marshal.4.8/x/../y.gemspec.rz")).status, 400);
         let _ = std::fs::remove_dir_all(&d);
     }
 
