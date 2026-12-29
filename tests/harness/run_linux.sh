@@ -359,6 +359,9 @@ if command -v npm >/dev/null && command -v minisign >/dev/null && [ -x "$KGUARD"
   (cd "$W/y1" && npm init -y >/dev/null && npm install --no-audit --no-fund --cache "$W/y1/.cache" \
      --registry http://127.0.0.1:18873/npm/ is-number@6.0.0 > "$W/y1.out" 2>&1 && echo ok > "$W/y-install-ok.txt") || true
   grep -h '"resolved"' "$W/y1/package-lock.json" > "$W/y-resolved.txt" 2>/dev/null || true
+  # npm pack（npx と同じ pacote の道筋）は、tarball の取得先から /npm/ を落としてルートに来る（v0.5.17 で対応）
+  mkdir -p "$W/y2" && (cd "$W/y2" && npm pack --cache "$W/y2/.cache" --pack-destination "$W/y2" \
+     --registry http://127.0.0.1:18873/npm/ is-number@6.0.0 > "$W/y2.out" 2>&1) || true
   # 止まる版の tarball を直接頼む（ロックファイルで版が固定されている場合と同じ道筋）。
   # 頼んだプロセスを kanmond が引けるよう、応答の後も接続を少し保つ
   python3 - > "$W/y-block.txt" <<'PY'
@@ -700,6 +703,8 @@ if os.path.exists(wd("x-ran.txt")):
 if os.path.exists(wd("y-ran.txt")):
     check("Y: guard 経由の npm install is-number@6.0.0 が通り、ロックファイルの取得先は registry.npmjs.org のまま",
           os.path.exists(wd("y-install-ok.txt")) and "https://registry.npmjs.org/is-number/-/is-number-6.0.0.tgz" in open(wd("y-resolved.txt")).read())
+    check("Y: guard 経由の npm pack is-number@6.0.0 も通る（/npm/ を落としてルートに来る tarball を扱う）",
+          os.path.exists(wd("y2/is-number-6.0.0.tgz")))
     ya = find(lambda e: e["network"]["kind"] == "package" and e.get("package", {}).get("version") == "6.0.0"
               and e["kanmon"]["guard"]["decision"] == "allow")
     yf = find(lambda e: e["network"]["kind"] == "package" and e["kanmon"]["guard"]["decision"] == "filter")

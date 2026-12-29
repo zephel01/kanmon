@@ -195,7 +195,25 @@ pub fn handle(st: &State, f: &dyn Fetcher, r: &Req) -> Reply {
     if let Some(rest) = r.path.strip_prefix("/uv/packages/") {
         return uv_file(st, f, rest);
     }
+    // npm 10 の npx・npm pack（pacote）は、tarball の URL を `new URL(pathname, registry)` で組み直すため、
+    // 設定した取得先のパス（/npm/）が落ちてルートに来る（`/<名前>/-/<ファイル>.tgz`）。npm の tarball の形のものだけ
+    // /npm/ と同じ処理に回す（名前の確かめ・判定・ハッシュの照合はそのまま）。それ以外は扱わない
+    if let Some(rest) = r.path.strip_prefix('/').filter(|p| npm_root_tarball(p)) {
+        return npm(st, f, r, rest);
+    }
     Reply::error(404, "このパスは扱いません（/npm/・/pypi/simple/・/uv/simple/ を使ってください）")
+}
+
+/// ルートに来た npm の tarball の形か（`<名前>/-/<ファイル>.tgz`、`@スコープ/<名前>/-/<ファイル>.tgz`）
+fn npm_root_tarball(p: &str) -> bool {
+    let Some((name, file)) = p.split_once("/-/") else { return false };
+    !name.is_empty()
+        && !name.starts_with('-')
+        && !name.starts_with('_')
+        && name.matches('/').count() <= usize::from(name.starts_with('@'))
+        && file.ends_with(".tgz")
+        && !file.contains('/')
+        && file.len() > 4
 }
 
 // ---------------------------------------------------------------- npm
@@ -767,6 +785,44 @@ mod tests {
         let calls = f.calls.lock().unwrap();
         assert_eq!(calls.iter().filter(|u| u.as_str() == "https://registry.npmjs.org/is-number").count(), 1);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn npm_root_tarball_paths() {
+        // npx・npm pack は /npm/ を落としてルートに来る
+        let d = std::env::temp_dir().join(format!("kg-npmroot-{}", std::process::id()));
+        let st = state(&d);
+        let f = npm_fake();
+        let mut r = handle(&st, &f, &req("/is-number/-/is-number-7.0.0.tgz"));
+        assert_eq!((r.status, body(&mut r)), (200, b"good".to_vec()));
+        assert_eq!((r.decisions[0].reason.as_str(), r.decisions[0].what), ("ok", "tarball"));
+        // 止める動きは /npm/ と同じ（クールダウン・悪性・ハッシュ不一致）
+        assert_eq!(handle(&st, &f, &req("/is-number/-/is-number-7.1.0.tgz")).status, 403);
+        let r = handle(&st, &f, &req("/evil/-/evil-1.0.0.tgz"));
+        assert_eq!((r.status, r.decisions[0].id.as_deref()), (403, Some("MAL-1")));
+        assert_eq!(handle(&st, &f, &req("/is-number/-/is-number-6.0.0.tgz")).status, 502);
+        // tarball の形でないものは扱わない（パッケージ情報・ほかのパス）
+        for p in [
+            "/is-number",
+            "/-/ping",
+            "/is-number/-/x/y.tgz",
+            "/a/b/c/-/c-1.0.0.tgz",
+            "/is-number/-/.tgz",
+            "/_x/-/a.tgz",
+        ] {
+            assert_eq!(handle(&st, &f, &req(p)).status, 404, "{p}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn npm_root_tarball_shape() {
+        assert!(npm_root_tarball("is-number/-/is-number-7.0.0.tgz"));
+        assert!(npm_root_tarball("@s/p/-/p-1.0.0.tgz"));
+        assert!(!npm_root_tarball("a/b/-/b-1.0.0.tgz"));
+        assert!(!npm_root_tarball("is-number"));
+        assert!(!npm_root_tarball("-/npm/v1/security/x.tgz"));
+        assert!(!npm_root_tarball("a/-/b.zip"));
     }
 
     #[test]
