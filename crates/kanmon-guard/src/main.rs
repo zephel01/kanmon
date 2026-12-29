@@ -111,14 +111,18 @@ fn serve_one(st: &State, f: &dyn kanmon_net::Fetcher, ev: &events::Sender, mut r
             .map(|h| h.value.as_str().to_string())
             .unwrap_or_default()
     };
-    let (host, accept, ctype) = (hv("Host"), hv("Accept"), hv("Content-Type"));
+    let (host, accept, ctype, ua) = (hv("Host"), hv("Accept"), hv("Content-Type"), hv("User-Agent"));
     let method = rq.method().as_str().to_string();
     let url = rq.url().to_string();
     let path = url.split('?').next().unwrap_or("").to_string();
     let port = rq.remote_addr().map(|a| a.port());
     // 判定の前に、新しい接続を kanmond に知らせる（頼んだプロセスが動いているうちに探してもらう）
     if let Some(p) = port {
-        if (path.starts_with("/npm/") || path.starts_with("/pypi/") || path.starts_with("/uv/")) && first_seen(p) {
+        let ours = path.starts_with("/npm/")
+            || path.starts_with("/pypi/")
+            || path.starts_with("/uv/")
+            || path.strip_prefix('/').is_some_and(handler::npm_root_tarball);
+        if ours && first_seen(p) {
             ev.announce(p, st.now());
         }
     }
@@ -129,7 +133,15 @@ fn serve_one(st: &State, f: &dyn kanmon_net::Fetcher, ev: &events::Sender, mut r
     let reply = handler::handle(
         st,
         f,
-        &Req { method: &method, path: &path, host: &host, accept: &accept, content_type: &ctype, body: &body },
+        &Req {
+            method: &method,
+            path: &path,
+            host: &host,
+            accept: &accept,
+            user_agent: &ua,
+            content_type: &ctype,
+            body: &body,
+        },
     );
     let now = st.now();
     if let Some(p) = st.pause_started() {

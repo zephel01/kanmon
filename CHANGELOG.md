@@ -6,6 +6,13 @@
 
 ## [Unreleased]
 
+## [0.5.18] - 2026-12-29
+### 追加
+- pnpm と yarn 2 以降も、tarball まで kanmon guard を通るようにした（これまではパッケージ情報だけが guard を通り、tarball は registry.npmjs.org から直接取っていた）。guard は要求の User-Agent（`pnpm/…`、yarn 2 以降は `got (…)`）を見て、そのツールにだけ tarball の URL を guard の `/npm/` に向け直す。取得先から組み立てた URL と同じ形なので、pnpm-lock.yaml・yarn.lock に URL は残らない。ロックファイルで固定された版も、tarball を渡す前に判定とハッシュの照合をする（pnpm 10.28・12.31、yarn 4.12・4.19 で確認）
+- `kanmonctl guard setup --yarn`：`~/.yarnrc.yml` に `npmRegistryServer` と、`unsafeHttpWhitelist` の 127.0.0.1 を書く。足した行に印を付け、`remove` はその行だけを外して前の値に戻す。`status` に yarn 2 以降の行、プロジェクトの `.yarnrc.yml` と `YARN_NPM_REGISTRY_SERVER` の上書きの注意
+- G1t（+30）：bun と yarn 1 が tarball をレジストリから直接取った（bun・yarn 1 は guard が URL を向け直すとロックファイルに 127.0.0.1 が残るため、向け直していない。パッケージ情報は guard を通るので止める版は入らないが、tarball の照合と記録は効かない）
+- G2 は `~/.yarnrc.yml` の `npmRegistryServer` の変更も見る（居座りの走査で読む）。同梱ルールは 130 件
+
 ## [0.5.17] - 2026-12-29
 ### 修正
 - kanmon guard の下で `npx` と `npm pack` が 404 で失敗していた（v0.5.10 から）。npm 10 の pacote は tarball の URL を組み直すときに、設定した取得先のパス（`/npm/`）を落としてルートに取りに来る（`/<名前>/-/<ファイル>.tgz`）。guard はルートに来た npm の tarball の形のものだけを `/npm/` と同じ処理に回すようにした（名前の確かめ・判定・ハッシュの照合はそのまま。止める側に倒れていたので、悪性を通すことはなかった）。`npm install` は別の組み立て方なので影響は無かった

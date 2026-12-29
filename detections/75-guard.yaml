@@ -27,6 +27,30 @@ detections:
         - not: { field: process.parent_chain, op: in, value: [uv, uvx, kanmon-guard], ci: true }
         - not: { field: process.name, op: in, value: [uv, uvx, kanmon-guard], ci: true }
 
+  - id: G1t
+    name: guard_tarball_direct
+    points: 30
+    # bun と yarn 1 は、パッケージ情報は guard から取るが、tarball はパッケージ情報に書かれた URL から直接取る
+    # （guard が URL を向け直すと、ロックファイルに 127.0.0.1 が残るため向け直していない。v0.5.18）。
+    # 迂回そのものとは見分けられないので、G1 より低い点で記録だけ残す
+    description: kanmon guard を使う設定で、bun か yarn 1 が tarball をレジストリから直接取った（パッケージ情報は guard を通るが、tarball のハッシュの照合・記録は効かない）
+    kinds: [connect]
+    when:
+      all:
+        - { field: kanmon.guard_active, op: eq, value: true }
+        - any:
+            - all:
+                - { field: destination.domain, op: eq, value: registry.npmjs.org, ci: true }
+                - any:
+                    - { field: process.name, op: in, value: [bun, bunx], ci: true }
+                    - { field: process.parent_chain, op: in, value: [bun, bunx], ci: true }
+            - all:
+                - { field: destination.domain, op: eq, value: registry.yarnpkg.com, ci: true }
+                - any:
+                    - { field: process.name, op: in, value: [yarn, yarn.js, yarn.cjs], ci: true }
+                    - { field: process.script, op: regex, value: "(^|/)yarn\\.c?js$" }
+                    - { field: process.parent_chain, op: in, value: [yarn, yarn.js, yarn.cjs], ci: true }
+
   - id: G1u
     name: guard_bypass_uv
     points: 60
@@ -48,7 +72,7 @@ detections:
   - id: G2
     name: guard_config_changed
     points: 30
-    description: kanmon guard を使う設定なのに、npm・pip・uv の取得先が guard 以外に変わった（または guard の行が消えた）
+    description: kanmon guard を使う設定なのに、npm・pip・uv・yarn の取得先が guard 以外に変わった（または guard の行が消えた）
     kinds: [persistence]
     when:
       all:
@@ -57,7 +81,7 @@ detections:
         - any:
             - all:
                 - { field: kanmon.persist.change, op: in, value: [added, changed] }
-                - not: { field: kanmon.persist.detail, op: regex, value: "^(registry|index-url|proxy-index:kanmon-guard)=http://(127\\.0\\.0\\.1|localhost):18873/" }
+                - not: { field: kanmon.persist.detail, op: regex, value: "^(registry|index-url|proxy-index:kanmon-guard|npmRegistryServer)=http://(127\\.0\\.0\\.1|localhost):18873/" }
             - all:
                 - { field: kanmon.persist.change, op: eq, value: removed }
                 - { field: kanmon.persist.detail, op: regex, value: "^(registry|index-url|proxy-index:kanmon-guard)=http://(127\\.0\\.0\\.1|localhost):18873/" }

@@ -24,6 +24,15 @@ pub fn pip_url(port: u16) -> String {
     format!("http://127.0.0.1:{port}/pypi/simple/")
 }
 
+/// yarn 2 以降の取得先（v0.5.18）。yarn は http の取得先を `unsafeHttpWhitelist` に載った名前にしか許さないので、
+/// setup はそこに 127.0.0.1 も足す（yarn 4.12 で確認）
+pub fn yarn_url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/npm/")
+}
+
+/// setup が `.yarnrc.yml` に足した印（remove はこの印の付いた行・要素だけを外す）
+const YARN_MARK: &str = "# kanmon guard";
+
 /// uv の proxy-index に書く名前（remove はこの名前の項目だけを外す）
 pub const UV_INDEX_NAME: &str = "kanmon-guard";
 
@@ -366,11 +375,20 @@ fn overrides(cwd: &Path) -> Vec<String> {
         "UV_DEFAULT_INDEX",
         "UV_INDEX",
         "UV_EXTRA_INDEX_URL",
+        "YARN_NPM_REGISTRY_SERVER",
     ] {
         if let Ok(x) = std::env::var(k) {
             if !is_guard_url(&x) {
                 v.push(format!("環境変数 {k}={x} が guard を通らない取得先を指しています"));
             }
+        }
+    }
+    if let Ok(t) = std::fs::read_to_string(cwd.join(".yarnrc.yml")) {
+        for v2 in t.lines().filter_map(yarn_registry_of).filter(|x| !is_guard_url(x)) {
+            v.push(format!(
+                "{} の npmRegistryServer: {v2} は guard を通りません（上書きしていません）",
+                cwd.join(".yarnrc.yml").display()
+            ));
         }
     }
     let local = cwd.join(".npmrc");
@@ -384,7 +402,97 @@ fn overrides(cwd: &Path) -> Vec<String> {
     v
 }
 
-pub fn run_setup(port: u16, npm: bool, pip: bool, uv: bool, dry_run: bool) -> Result<i32> {
+/// `~/.yarnrc.yml`（yarn 2 以降のユーザー全体の設定）
+pub fn yarn_rc(home: &Path) -> PathBuf {
+    home.join(".yarnrc.yml")
+}
+
+/// `.yarnrc.yml` の一番上の段の `npmRegistryServer:` の値（引用符を外す）
+fn yarn_registry_of(line: &str) -> Option<String> {
+    let v = line.strip_prefix("npmRegistryServer:")?;
+    let v = v.split(" #").next().unwrap_or(v).trim();
+    Some(v.trim_matches(|c| c == '"' || c == '\'').to_string())
+}
+
+/// `.yarnrc.yml` の `npmRegistryServer` を `url` にし（無ければ末尾に足す）、`unsafeHttpWhitelist` に 127.0.0.1 を
+/// 足す。ほかの行はそのまま。足したものには印（`# kanmon guard`）を付ける
+pub fn set_yarn_registry(text: &str, url: &str) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let mut done = false;
+    for l in lines.iter_mut() {
+        if yarn_registry_of(l).is_some() {
+            *l = format!("npmRegistryServer: \"{url}\"");
+            done = true;
+        }
+    }
+    if !done {
+        lines.push(format!("npmRegistryServer: \"{url}\""));
+    }
+    // unsafeHttpWhitelist：無ければ足す。1 行の形（[...]）なら 127.0.0.1 を足す。字下げの並びなら要素を足す
+    match lines.iter().position(|l| l.starts_with("unsafeHttpWhitelist:")) {
+        None => lines.push(format!("unsafeHttpWhitelist: [\"127.0.0.1\"]  {YARN_MARK}")),
+        Some(i) => {
+            let rest = lines[i]["unsafeHttpWhitelist:".len()..].to_string();
+            let block: Vec<usize> = (i + 1..lines.len())
+                .take_while(|&j| lines[j].starts_with(' ') || lines[j].starts_with('\t') || lines[j].trim().is_empty())
+                .filter(|&j| lines[j].trim_start().starts_with('-'))
+                .collect();
+            let has = |s: &str| s.contains("\"127.0.0.1\"") || s.contains("'127.0.0.1'") || s.contains(" 127.0.0.1");
+            if let (Some(open), Some(close)) = (rest.find('['), rest.rfind(']')) {
+                let inner = rest[open + 1..close].trim();
+                if !has(&format!(" {inner}")) {
+                    let items =
+                        if inner.is_empty() { "\"127.0.0.1\"".to_string() } else { format!("{inner}, \"127.0.0.1\"") };
+                    lines[i] = format!("unsafeHttpWhitelist: [{items}]  {YARN_MARK}: 127.0.0.1");
+                }
+            } else if !block.iter().any(|&j| has(&format!(" {}", lines[j].trim_start().trim_start_matches('-')))) {
+                let at = block.last().map(|&j| j + 1).unwrap_or(i + 1);
+                let indent = block.first().map(|&j| lines[j].len() - lines[j].trim_start().len()).unwrap_or(2);
+                lines.insert(at, format!("{}- \"127.0.0.1\"  {YARN_MARK}", " ".repeat(indent)));
+            }
+        }
+    }
+    join(&lines)
+}
+
+/// `.yarnrc.yml` の guard の `npmRegistryServer` を外す。`previous` があればその値に戻す
+pub fn unset_yarn_registry(text: &str, previous: Option<&str>) -> String {
+    let mut out = vec![];
+    for l in text.lines() {
+        // setup が足した unsafeHttpWhitelist の行・要素を外し、1 行の形に足した 127.0.0.1 を戻す
+        if l.ends_with(YARN_MARK) {
+            continue;
+        }
+        if let Some(head) = l.strip_suffix(&format!("  {YARN_MARK}: 127.0.0.1")) {
+            out.push(head.replace(", \"127.0.0.1\"", "").replace("\"127.0.0.1\"", ""));
+            continue;
+        }
+        match yarn_registry_of(l) {
+            Some(v) if is_guard_url(&v) => {
+                if let Some(p) = previous {
+                    out.push(format!("npmRegistryServer: \"{p}\""));
+                }
+            }
+            _ => out.push(l.to_string()),
+        }
+    }
+    if out.iter().all(|l| l.trim().is_empty()) {
+        return String::new();
+    }
+    join(&out)
+}
+
+/// `.yarnrc.yml` が guard に向いているか
+pub fn yarn_points_to_guard(text: &str) -> bool {
+    text.lines().filter_map(yarn_registry_of).any(|v| is_guard_url(&v))
+}
+
+/// 控えにあった `npmRegistryServer`（guard 以外）
+fn yarn_previous(backup: &str) -> Option<String> {
+    backup.lines().filter_map(yarn_registry_of).find(|v| !is_guard_url(v))
+}
+
+pub fn run_setup(port: u16, npm: bool, pip: bool, uv: bool, yarn: bool, dry_run: bool) -> Result<i32> {
     refuse_root()?;
     let h = home()?;
     if npm {
@@ -405,6 +513,13 @@ pub fn run_setup(port: u16, npm: bool, pip: bool, uv: bool, dry_run: bool) -> Re
                 }
             }
         }
+    }
+    if yarn {
+        let p = yarn_rc(&h);
+        let old = std::fs::read_to_string(&p).unwrap_or_default();
+        let new = set_yarn_registry(&old, &yarn_url(port));
+        report_change(&p, &old, &new, dry_run)?;
+        println!("yarn 2 以降：プロジェクトの .yarnrc.yml に npmRegistryServer があると、そちらが使われます");
     }
     if uv {
         match uv_support(port) {
@@ -438,6 +553,12 @@ pub fn run_setup(port: u16, npm: bool, pip: bool, uv: bool, dry_run: bool) -> Re
         }
         if !uv {
             println!("uv も guard に向けるには：kanmonctl guard setup --uv（試験的。uv の proxy-index を使い、uv.lock には元の URL が残ります）");
+        }
+        if !yarn {
+            println!("yarn 2 以降も guard に向けるには：kanmonctl guard setup --yarn（~/.yarnrc.yml に書きます）");
+        }
+        if npm {
+            println!("pnpm は ~/.npmrc を読むので、npm と同じく guard を通ります。bun と yarn 1 は、パッケージ情報だけが guard を通り、tarball は直接取ります（G1t で知らせます。docs/guard.md）");
         }
         // 導入時のスクリプトを普段は止めておく案内（設定は変えない。v0.5.13）
         let npmrc = std::fs::read_to_string(h.join(".npmrc")).unwrap_or_default();
@@ -522,6 +643,20 @@ pub fn run_remove() -> Result<i32> {
             );
         }
     }
+    let yp = yarn_rc(&h);
+    if let Ok(old) = std::fs::read_to_string(&yp) {
+        let prev = std::fs::read_to_string(backup_path(&yp)).ok().and_then(|b| yarn_previous(&b));
+        let new = unset_yarn_registry(&old, prev.as_deref());
+        if new != old {
+            write_file(&yp, &new)?;
+            changed += 1;
+            println!(
+                "{}：guard の行を外しました{}",
+                yp.display(),
+                prev.map(|v| format!("（前の値 {v} に戻しました）")).unwrap_or_default()
+            );
+        }
+    }
     let up = uv_toml(&h);
     if let Ok(old) = std::fs::read_to_string(&up) {
         let had = std::fs::read_to_string(backup_path(&up)).map(|b| uv_backup_had_feature(&b)).unwrap_or(false);
@@ -601,6 +736,14 @@ pub fn run_status(port: u16) -> Result<i32> {
             "guard を通らない（kanmonctl guard setup --uv）"
         }
     );
+    let yarn_ok = std::fs::read_to_string(yarn_rc(&h)).map(|t| yarn_points_to_guard(&t)).unwrap_or(false);
+    println!(
+        "yarn 2 以降：{}",
+        if yarn_ok { "guard を通る" } else { "guard を通らない（kanmonctl guard setup --yarn）" }
+    );
+    if npm_ok {
+        println!("pnpm：guard を通る（~/.npmrc）／bun・yarn 1：パッケージ情報だけ guard を通る（tarball は直接）");
+    }
     for w in overrides(&std::env::current_dir().unwrap_or_default()) {
         println!("注意：{w}");
     }
@@ -723,6 +866,54 @@ mod tests {
         backup_once(&p).unwrap();
         assert_eq!(std::fs::read_to_string(backup_path(&p)).unwrap(), "a\n");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn yarnrc_edit() {
+        let url = yarn_url(18873);
+        assert_eq!(url, "http://127.0.0.1:18873/npm/");
+        // 無ければ足す（unsafeHttpWhitelist も）。ほかの行はそのまま。remove で元に戻る
+        let t = set_yarn_registry("nodeLinker: node-modules\n", &url);
+        assert_eq!(
+            t,
+            "nodeLinker: node-modules\nnpmRegistryServer: \"http://127.0.0.1:18873/npm/\"\nunsafeHttpWhitelist: [\"127.0.0.1\"]  # kanmon guard\n"
+        );
+        assert!(yarn_points_to_guard(&t));
+        assert_eq!(unset_yarn_registry(&t, None), "nodeLinker: node-modules\n");
+        // 1 行の並びに足して、remove で外す
+        let t = set_yarn_registry("unsafeHttpWhitelist: [\"intra.example\"]\n", &url);
+        assert!(
+            t.contains("unsafeHttpWhitelist: [\"intra.example\", \"127.0.0.1\"]  # kanmon guard: 127.0.0.1"),
+            "{t}"
+        );
+        assert_eq!(unset_yarn_registry(&t, None), "unsafeHttpWhitelist: [\"intra.example\"]\n");
+        // 字下げの並びに要素を足して、remove で外す
+        let t = set_yarn_registry("unsafeHttpWhitelist:\n  - intra.example\nenableTelemetry: false\n", &url);
+        assert!(
+            t.contains(
+                "unsafeHttpWhitelist:\n  - intra.example\n  - \"127.0.0.1\"  # kanmon guard\nenableTelemetry: false"
+            ),
+            "{t}"
+        );
+        assert_eq!(unset_yarn_registry(&t, None), "unsafeHttpWhitelist:\n  - intra.example\nenableTelemetry: false\n");
+        // すでに 127.0.0.1 があれば触らない
+        let t = set_yarn_registry("unsafeHttpWhitelist: [\"127.0.0.1\"]\n", &url);
+        assert!(t.starts_with("unsafeHttpWhitelist: [\"127.0.0.1\"]\n"));
+        // あれば置き換え、remove で前の値に戻す
+        let orig = "npmRegistryServer: 'https://registry.example.com'  # 社内\nenableTelemetry: false\n";
+        let t = set_yarn_registry(orig, &url);
+        assert!(t.starts_with("npmRegistryServer: \"http://127.0.0.1:18873/npm/\"\nenableTelemetry: false"));
+        assert_eq!(yarn_previous(orig).as_deref(), Some("https://registry.example.com"));
+        let back = unset_yarn_registry(&t, yarn_previous(orig).as_deref());
+        assert_eq!(back, "npmRegistryServer: \"https://registry.example.com\"\nenableTelemetry: false\n");
+        assert!(!back.contains("unsafeHttpWhitelist"));
+        assert!(!yarn_points_to_guard(&back));
+        // 前の値が無ければ行ごと外す。中身が無くなれば空に
+        assert_eq!(unset_yarn_registry(&set_yarn_registry("", &url), None), "");
+        // 字下げされた（一番上の段でない）キーは触らない
+        let nested = "npmScopes:\n  my:\n    npmRegistryServer: \"https://x.example\"\n";
+        assert!(set_yarn_registry(nested, &url).contains("    npmRegistryServer: \"https://x.example\""));
+        assert!(is_guard_url("http://localhost:18873/npm/"));
     }
 
     #[test]

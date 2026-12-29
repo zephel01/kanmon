@@ -359,6 +359,16 @@ if command -v npm >/dev/null && command -v minisign >/dev/null && [ -x "$KGUARD"
   (cd "$W/y1" && npm init -y >/dev/null && npm install --no-audit --no-fund --cache "$W/y1/.cache" \
      --registry http://127.0.0.1:18873/npm/ is-number@6.0.0 > "$W/y1.out" 2>&1 && echo ok > "$W/y-install-ok.txt") || true
   grep -h '"resolved"' "$W/y1/package-lock.json" > "$W/y-resolved.txt" 2>/dev/null || true
+  # pnpm（v0.5.18）：guard が tarball の URL を guard の /npm/ に向け直すので、tarball も guard を通り、
+  # pnpm-lock.yaml に URL は残らない。ロックファイルで一覧の版（7.0.0）を固定すると tarball で 403
+  if command -v pnpm >/dev/null; then
+    mkdir -p "$W/y3" && (cd "$W/y3" && echo '{"name":"p","version":"1.0.0"}' > package.json \
+      && pnpm add is-number@6.0.0 --registry http://127.0.0.1:18873/npm/ --store-dir "$W/y3/.store" \
+           --config.cache-dir="$W/y3/.cache" > "$W/y3.out" 2>&1 && echo ok > "$W/y3-ok.txt" \
+      && sed -i 's/6\.0\.0/7.0.0/g' pnpm-lock.yaml package.json && rm -rf node_modules \
+      && { pnpm install --frozen-lockfile --registry http://127.0.0.1:18873/npm/ --store-dir "$W/y3/.store2" \
+           --config.cache-dir="$W/y3/.cache2" > "$W/y3-pin.out" 2>&1; echo "rc=$?" >> "$W/y3-pin.out"; }) || true
+  fi
   # npm pack（npx と同じ pacote の道筋）は、tarball の取得先から /npm/ を落としてルートに来る（v0.5.17 で対応）
   mkdir -p "$W/y2" && (cd "$W/y2" && npm pack --cache "$W/y2/.cache" --pack-destination "$W/y2" \
      --registry http://127.0.0.1:18873/npm/ is-number@6.0.0 > "$W/y2.out" 2>&1) || true
@@ -703,6 +713,13 @@ if os.path.exists(wd("x-ran.txt")):
 if os.path.exists(wd("y-ran.txt")):
     check("Y: guard 経由の npm install is-number@6.0.0 が通り、ロックファイルの取得先は registry.npmjs.org のまま",
           os.path.exists(wd("y-install-ok.txt")) and "https://registry.npmjs.org/is-number/-/is-number-6.0.0.tgz" in open(wd("y-resolved.txt")).read())
+    if os.path.exists(wd("y3.out")):
+        lock3 = open(wd("y3/pnpm-lock.yaml")).read() if os.path.exists(wd("y3/pnpm-lock.yaml")) else ""
+        check("Y: pnpm も tarball まで guard を通り（URL の向け直し）、pnpm-lock.yaml に URL が残らない（v0.5.18）",
+              os.path.exists(wd("y3-ok.txt")) and "tarball:" not in lock3 and "127.0.0.1" not in lock3)
+        pin = open(wd("y3-pin.out")).read() if os.path.exists(wd("y3-pin.out")) else ""
+        check("Y: pnpm でロックファイルに一覧の版（7.0.0）を固定すると、tarball を guard が 403 で止める",
+              "403" in pin and "rc=0" not in pin)
     check("Y: guard 経由の npm pack is-number@6.0.0 も通る（/npm/ を落としてルートに来る tarball を扱う）",
           os.path.exists(wd("y2/is-number-6.0.0.tgz")))
     ya = find(lambda e: e["network"]["kind"] == "package" and e.get("package", {}).get("version") == "6.0.0"
@@ -714,7 +731,8 @@ if os.path.exists(wd("y-ran.txt")):
           bool(ya) and ya[0]["kanmon"]["level"] == "info" and ya[0]["process"].get("name") == "node")
     check("Y: 一覧に載せた版の tarball は 403", open(wd("y-block.txt")).read().startswith("403"))
     yb = find(lambda e: e["network"]["kind"] == "package" and e["kanmon"]["guard"]["decision"] == "block"
-              and e["kanmon"]["guard"].get("what") == "tarball" and e["package"]["version"] == "7.0.0")
+              and e["kanmon"]["guard"].get("what") == "tarball" and e["package"]["version"] == "7.0.0"
+              and (e["process"].get("name") or "").startswith("python3"))
     check("Y: 止めた判定に G3+G3m で critical、OSV の id、頼んだプロセス（python3）",
           bool(yb) and {"G3", "G3m"} <= sig(yb[0]) and yb[0]["kanmon"]["level"] == "critical"
           and yb[0]["kanmon"]["guard"].get("id") == "MAL-TEST-0001" and (yb[0]["process"].get("name") or "").startswith("python3"))

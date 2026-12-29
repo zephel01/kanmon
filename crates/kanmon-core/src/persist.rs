@@ -597,9 +597,19 @@ pub fn uv_registry_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// yarn 2 以降の `.yarnrc.yml` の一番上の段の `npmRegistryServer` を `npmRegistryServer=<url>` の形で返す（v0.5.18）
+pub fn yarn_registry_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| l.strip_prefix("npmRegistryServer:"))
+        .map(|v| v.split(" #").next().unwrap_or(v).trim().trim_matches(|c| c == '"' || c == '\''))
+        .filter(|v| !v.is_empty() && !v.contains(char::is_whitespace))
+        .map(|v| clip(&format!("npmRegistryServer={v}"), 300))
+        .collect()
+}
+
 /// パッケージの取得先の設定ファイル（ホームからの相対パス）
 pub fn registry_files(os: &str) -> Vec<&'static str> {
-    let mut v = vec![".npmrc", ".config/pip/pip.conf", ".pip/pip.conf", ".config/uv/uv.toml"];
+    let mut v = vec![".npmrc", ".config/pip/pip.conf", ".pip/pip.conf", ".config/uv/uv.toml", ".yarnrc.yml"];
     if os == "macos" {
         v.push("Library/Application Support/pip/pip.conf");
     }
@@ -642,8 +652,13 @@ fn scan_home(home: &Path, os: &str, out: &mut Vec<Item>, sites: &mut Vec<PathBuf
         let fp = home.join(f);
         if let Some(d) = read_small(&fp) {
             let hash = sha(&d);
-            let lines =
-                if f.ends_with("uv.toml") { uv_registry_lines(&text_of(&d)) } else { registry_lines(&text_of(&d)) };
+            let lines = if f.ends_with("uv.toml") {
+                uv_registry_lines(&text_of(&d))
+            } else if f.ends_with(".yarnrc.yml") {
+                yarn_registry_lines(&text_of(&d))
+            } else {
+                registry_lines(&text_of(&d))
+            };
             for line in lines {
                 // URL を書くのが普通の設定なので、怪しい特徴は付けない
                 out.push(Item {
@@ -721,7 +736,7 @@ pub fn scan_with_sites(
 /// 2：v0.2.6 で pyenv・uv・pipx・conda・poetry・Homebrew 等の site-packages を足した
 /// 3：v0.5.10 でパッケージの取得先の設定（`pkg_registry`）を足した
 /// 4：v0.5.15 で uv の `uv.toml` の `[[proxy-index]]` を足した
-pub const SCAN_VERSION: u32 = 4;
+pub const SCAN_VERSION: u32 = 5;
 
 // ---------------------------------------------------------------- 直近の仕込み
 
@@ -808,6 +823,8 @@ mod tests {
         std::fs::write(d.join(".config/uv/uv.toml"), uvt).unwrap();
         assert_eq!(uv_registry_lines(uvt), vec!["proxy-index:kanmon-guard=http://127.0.0.1:18873/uv/simple/"]);
         assert!(uv_registry_lines("not = [toml").is_empty());
+        let y = "enableTelemetry: false\nnpmRegistryServer: \"http://localhost:18873/npm/\"\nnpmScopes:\n  a:\n    npmRegistryServer: \"https://x\"\n";
+        assert_eq!(yarn_registry_lines(y), vec!["npmRegistryServer=http://localhost:18873/npm/"]);
         let items = scan(&[], std::slice::from_ref(&d), "linux", false, 1);
         let regs: Vec<&Item> = items.iter().filter(|i| i.kind == "pkg_registry").collect();
         assert_eq!(regs.len(), 5);
