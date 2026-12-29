@@ -67,7 +67,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=5 install -y libpcap-dev
       - name: 導入スクリプト（launchd の入れ替え）の確認
         run: |
-          shellcheck -x -S warning packaging/launchd-lib.sh packaging/install-macos.sh packaging/install-linux.sh packaging/build-check.sh macos/install-app.sh tests/harness/launchd_lib_test.sh tests/harness/build_check_test.sh .github/scripts/changes.sh .github/scripts/fake-cc.sh
+          shellcheck -x -S warning packaging/launchd-lib.sh packaging/install-macos.sh packaging/install-linux.sh packaging/build-check.sh macos/install-app.sh tests/harness/launchd_lib_test.sh tests/harness/build_check_test.sh .github/scripts/changes.sh .github/scripts/fake-cc.sh .github/scripts/guard_action_selftest.sh action/guard/setup.sh action/guard-report/report.sh
           tests/harness/launchd_lib_test.sh
           tests/harness/build_check_test.sh
       - name: ci の再実行の判定（ci_retry.py）と、マージ後の macOS を飛ばす判定（mac_verified.py）
@@ -107,6 +107,37 @@ jobs:
             echo "== $img"
             docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/.github/scripts:/s:ro" "$img" sh /s/check-installed.sh deb
           done
+
+  # CI の Action（action/guard・action/guard-report）を、手元でビルドした kanmon-guard とテスト用の鍵の一覧で確かめる
+  guard-action:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p kanmon-guard
+      - run: |
+          sudo apt-get -o Acquire::Retries=5 update || echo '::warning::apt-get update が一部失敗（取れた一覧で続ける）'
+          sudo apt-get -o Acquire::Retries=5 install -y minisign
+      - id: prep
+        run: bash .github/scripts/guard_action_selftest.sh prep
+      - id: guard
+        uses: ./action/guard
+        with:
+          binary: target/release/kanmon-guard
+          mal-file: ${{ steps.prep.outputs.mal-file }}
+          mal-pubkey: ${{ steps.prep.outputs.mal-pubkey }}
+          ecosystems: npm,pip,gem
+      - run: test "${{ steps.guard.outputs.url }}" = "http://127.0.0.1:18873/npm/"
+      - run: bash .github/scripts/guard_action_selftest.sh run
+      # 止めたものがあるので、fail-on-block（既定 true）で失敗するのが正しい
+      - id: report
+        uses: ./action/guard-report
+        continue-on-error: true
+      - name: report が失敗にし、guard が止まったか
+        run: |
+          test "${{ steps.report.outcome }}" = failure
+          ! curl -s -m 2 http://127.0.0.1:18873/_kanmon/status
 
   package-rpm:
     runs-on: ubuntu-latest

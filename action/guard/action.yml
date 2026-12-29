@@ -1,0 +1,50 @@
+name: kanmon guard
+description: CI のジョブの中で kanmon guard を立ち上げ、npm・pnpm・yarn・pip・bundler・gem（と uv）の取得を通す。既知の悪性パッケージと公開直後の版を、入れる前に止める
+author: zephel01
+branding:
+  icon: shield
+  color: blue
+inputs:
+  version:
+    description: 使う kanmon-guard の版（例 0.5.20）。latest なら最新のリリース
+    default: latest
+  cooldown-days:
+    description: 公開からこの日数より新しい版を止める（0 で無効）
+    default: "3"
+  ecosystems:
+    description: guard に向けるもの（カンマ区切り。npm,pip,yarn,bundler,gem,uv）。uv は試験的なので既定では向けない
+    default: npm,pip,yarn,bundler,gem
+  port:
+    description: guard の待ち受けポート（127.0.0.1）
+    default: "18873"
+  token:
+    description: リリースの取得と、成果物の証明（attestation）の確かめに使う
+    default: ${{ github.token }}
+  binary:
+    description: 手元でビルドした kanmon-guard を使う（kanmon 自身のテスト用。指定するとリリースからは取らず、証明も確かめない）
+    default: ""
+  mal-file:
+    description: 悪性パッケージの一覧（kanmon 自身のテスト用。署名 <file>.minisig も要る）。空なら kanmon-data から取る
+    default: ""
+  mal-pubkey:
+    description: 一覧の署名の公開鍵（kanmon 自身のテスト用）。空なら kanmon-guard に埋め込んだもの
+    default: ""
+outputs:
+  url:
+    description: guard の npm の取得先
+    value: ${{ steps.setup.outputs.url }}
+runs:
+  using: composite
+  steps:
+    - id: setup
+      shell: bash
+      env:
+        KG_VERSION: ${{ inputs.version }}
+        KG_COOLDOWN: ${{ inputs.cooldown-days }}
+        KG_ECOS: ${{ inputs.ecosystems }}
+        KG_PORT: ${{ inputs.port }}
+        KG_BINARY: ${{ inputs.binary }}
+        KG_MAL_FILE: ${{ inputs.mal-file }}
+        KG_MAL_PUBKEY: ${{ inputs.mal-pubkey }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: bash "$GITHUB_ACTION_PATH/setup.sh"

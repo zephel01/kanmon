@@ -3,6 +3,7 @@ name: release
 # 版に - が付くもの（0.5.0-beta.1 等）はプレリリース。続けて配布物を作って上げる：
 #   Linux：kanmon_<版>-1_amd64.deb（ubuntu-22.04 でビルド。Debian 12・Ubuntu 22.04 以降）
 #          kanmon-<版>-1.x86_64.rpm（almalinux:9 でビルド。RHEL 9 系・Fedora）
+#          kanmon-guard-<版>-x86_64-linux.tar.gz（kanmon-guard だけ。CI の Action 用。成果物の証明＝attestation つき）
 #   libpcap のライブラリの名前が Debian 系（libpcap.so.0.8）と Fedora・RHEL 系（libpcap.so.1）で違うので別々に作る
 # 配布物が既に上がっている版では何もしない（何度実行してもよい）
 on:
@@ -46,6 +47,11 @@ jobs:
     needs: release
     if: needs.release.outputs.need_linux == 'true'
     runs-on: ubuntu-22.04
+    # attestation（action/guard が gh attestation verify で確かめる）に要る
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,6 +66,15 @@ jobs:
         with:
           tool: cargo-deb
       - run: bash .github/scripts/build-linux-packages.sh deb
+      # CI の Action（action/guard）が取る kanmon-guard 単体。依存は libc・libgcc だけなので ubuntu-22.04 のビルドを使う
+      - name: kanmon-guard の tar.gz
+        run: |
+          f="dist/kanmon-guard-${{ needs.release.outputs.ver }}-x86_64-linux.tar.gz"
+          tar -czf "$f" -C target/release kanmon-guard
+          tar -tzf "$f"
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/kanmon-guard-*-x86_64-linux.tar.gz
       - name: リリースに上げる
         env:
           GH_TOKEN: ${{ github.token }}

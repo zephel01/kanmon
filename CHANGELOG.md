@@ -6,6 +6,15 @@
 
 ## [Unreleased]
 
+## [0.5.20] - 2026-12-29
+### 追加
+- CI（GitHub Actions）で kanmon guard を使う Action（[docs/guard.md](docs/guard.md) の「CI」）
+  - `zephel01/kanmon/action/guard`：ジョブの中で guard を 127.0.0.1 に立ち上げ、npm・pnpm・yarn 2 以降・pip・bundler・gem（uv は指定したときだけ）の取得先を guard に向ける。既知の悪性パッケージと、公開から 3 日（`cooldown-days`）より新しい版を入れる前に止める。kanmon-guard はリリースから取り、`gh attestation verify` で kanmon の release.yml が作ったものかを確かめてから使う。悪性の一覧は kanmon-data から取り、署名を確かめる
+  - `zephel01/kanmon/action/guard-report`：止めたものをジョブの Summary の表と `::error` の注記に出し、guard を止める。止めたものがあればステップを失敗にする（`fail-on-block`）
+  - 今は Linux（x86_64）のランナーだけ。ジョブの通信の監視は入れていない
+- リリースに `kanmon-guard-<版>-x86_64-linux.tar.gz`（kanmon-guard 単体、成果物の証明つき）を追加
+- kanmon-guard の `--decisions-log <file>`：判定を 1 行 1 件の JSON で追記する（Action が Summary に出すため）
+
 ## [0.5.19] - 2026-12-29
 ### 追加
 - kanmon guard が RubyGems（bundler・gem）も扱う（`/rubygems/`）。bundler と gem はどちらも compact index で取得する（bundler 4.0・RubyGems 3.5 で確認）（[docs/guard.md](docs/guard.md)）

@@ -197,7 +197,7 @@ kanmonctl guard status           # running?, list size, your settings
 sudo kanmonctl guard pause 15m   # temporary pass-through when you are in a hurry (max 60 min; the malicious list and hashes still apply)
 kanmonctl guard remove           # restore the previous values
 ```
-The guard removes blocked versions from package metadata and moves `latest` to the newest remaining version. Even when a lockfile pins a version, it judges the tarball or file again before handing it over and checks it against the hash the registry recorded. Lockfiles keep `registry.npmjs.org` as the source. Blocks (G3, G3m), malicious versions removed from metadata (G5) and pass-through (G4) show up in alerts and history. With `[guard] enabled = true` in kanmond's settings, connecting to the registry directly (G1) and changes to the configured registry (G2) are reported too. uv can be covered with `kanmonctl guard setup --uv` (v0.5.15, experimental; uses uv's proxy-index so that uv.lock keeps the original URLs; verified with uv 0.14). pnpm (via `~/.npmrc`) and yarn 2+ (`kanmonctl guard setup --yarn`) go through the guard down to the tarball; bun and yarn 1 only fetch package metadata through it (v0.5.18). bundler and gem can be covered with `kanmonctl guard setup --bundler` (v0.5.19; Gemfile.lock keeps rubygems.org). Details (Japanese): [docs/guard.md](docs/guard.md).
+The guard removes blocked versions from package metadata and moves `latest` to the newest remaining version. Even when a lockfile pins a version, it judges the tarball or file again before handing it over and checks it against the hash the registry recorded. Lockfiles keep `registry.npmjs.org` as the source. Blocks (G3, G3m), malicious versions removed from metadata (G5) and pass-through (G4) show up in alerts and history. With `[guard] enabled = true` in kanmond's settings, connecting to the registry directly (G1) and changes to the configured registry (G2) are reported too. uv can be covered with `kanmonctl guard setup --uv` (v0.5.15, experimental; uses uv's proxy-index so that uv.lock keeps the original URLs; verified with uv 0.14). pnpm (via `~/.npmrc`) and yarn 2+ (`kanmonctl guard setup --yarn`) go through the guard down to the tarball; bun and yarn 1 only fetch package metadata through it (v0.5.18). bundler and gem can be covered with `kanmonctl guard setup --bundler` (v0.5.19; Gemfile.lock keeps rubygems.org). In GitHub Actions, put `uses: zephel01/kanmon/action/guard@<SHA>` before your install steps to get the same blocking inside the job; blocks are listed in the job summary (v0.5.20, Linux runners). Details (Japanese): [docs/guard.md](docs/guard.md).
 
 ## Check local LLM models
 ```bash
@@ -262,10 +262,11 @@ Equal values get equal tokens (`IP-1`, `host-1`, `USER-1`, …). Loopback and do
 - [x] Record versions the guard let through and re-check them when the malicious-package list updates (v0.5.16, G6)
 - [x] pnpm and yarn 2+ tarballs go through the guard too (v0.5.18, `guard setup --yarn`)
 - [x] kanmon guard for RubyGems and bundler (v0.5.19, `guard setup --bundler`)
-- [ ] AI agent skills and MCP servers: inventory, re-scan on every update (via agent-files-audit), detection of MCP server connections and child processes (planned for v0.5.20)
-- [ ] Editor extensions (VS Code, Cursor, Open VSX): check installed extensions against the public removal and malicious lists (planned for v0.5.21)
-- [ ] Web server rules (PHP, WordPress): shells spawned by web server processes, unusual destinations, new .php files in the document root (planned for v0.5.22)
-- [ ] Browser extensions: check installed extensions against reported malicious IDs (planned for v0.5.23)
+- [x] kanmon guard in CI (GitHub Actions) (v0.5.20, `action/guard` and `action/guard-report`)
+- [ ] AI agent skills and MCP servers: inventory, re-scan on every update (via agent-files-audit), detection of MCP server connections and child processes
+- [ ] Editor extensions (VS Code, Cursor, Open VSX): check installed extensions against the public removal and malicious lists
+- [ ] Web server rules (PHP, WordPress): shells spawned by web server processes, unusual destinations, new .php files in the document root
+- [ ] Browser extensions: check installed extensions against reported malicious IDs
 - [ ] The NuGet list, guards for crates.io, Go and Composer, container images
 - [ ] Newly-registered-domain feeds, syslog / SIEM integration
 

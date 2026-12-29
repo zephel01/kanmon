@@ -203,7 +203,7 @@ kanmonctl guard status           # 動いているか、一覧の件数、自分
 sudo kanmonctl guard pause 15m   # 急ぐときの一時的な素通し（最長 60 分。悪性の一覧とハッシュは見続ける）
 kanmonctl guard remove           # 前の値に戻す
 ```
-guard はパッケージ情報から止める版を消し、`latest` を残った版に付け替えます。ロックファイルで版が固定されていても、tarball・配布ファイルを渡す前にもう一度判定し、レジストリの記録したハッシュと照合します。ロックファイルの取得先は `registry.npmjs.org` のまま残ります。止めたもの（G3・G3m）、悪性の版を外したもの（G5）、素通し（G4）は通知と履歴に出ます。kanmond の設定で `[guard] enabled = true` にすると、guard を通らずにレジストリへ直接つないだとき（G1）と、取得先の設定が変わったとき（G2）も知らせます。uv は `kanmonctl guard setup --uv` で対象にできます（v0.5.15、試験的。uv の proxy-index を使い、uv.lock には元の URL が残ります。uv 0.14 で確認）。pnpm は `~/.npmrc` で、yarn 2 以降は `kanmonctl guard setup --yarn` で tarball まで guard を通ります。bun と yarn 1 はパッケージ情報だけが guard を通ります（v0.5.18）。bundler と gem は `kanmonctl guard setup --bundler` で対象にできます（v0.5.19。Gemfile.lock には rubygems.org が残ります）。詳しくは [docs/guard.md](docs/guard.md)。
+guard はパッケージ情報から止める版を消し、`latest` を残った版に付け替えます。ロックファイルで版が固定されていても、tarball・配布ファイルを渡す前にもう一度判定し、レジストリの記録したハッシュと照合します。ロックファイルの取得先は `registry.npmjs.org` のまま残ります。止めたもの（G3・G3m）、悪性の版を外したもの（G5）、素通し（G4）は通知と履歴に出ます。kanmond の設定で `[guard] enabled = true` にすると、guard を通らずにレジストリへ直接つないだとき（G1）と、取得先の設定が変わったとき（G2）も知らせます。uv は `kanmonctl guard setup --uv` で対象にできます（v0.5.15、試験的。uv の proxy-index を使い、uv.lock には元の URL が残ります。uv 0.14 で確認）。pnpm は `~/.npmrc` で、yarn 2 以降は `kanmonctl guard setup --yarn` で tarball まで guard を通ります。bun と yarn 1 はパッケージ情報だけが guard を通ります（v0.5.18）。bundler と gem は `kanmonctl guard setup --bundler` で対象にできます（v0.5.19。Gemfile.lock には rubygems.org が残ります）。GitHub Actions のジョブでも、`uses: zephel01/kanmon/action/guard@<SHA>` を入れる手順の前に置くと同じように止め、止めたものをジョブの Summary に出します（v0.5.20、Linux のランナー）。詳しくは [docs/guard.md](docs/guard.md)。
 
 ## ローカル LLM のモデルを調べる
 ```bash
@@ -282,10 +282,11 @@ sudo kanmonctl export --hours 24 > shared.jsonl  # 伏せたログ。--domains m
 - [x] guard が通した版を記録し、悪性の一覧の更新で照合し直す（v0.5.16、G6）
 - [x] pnpm・yarn 2 以降の tarball も guard を通す（v0.5.18。`guard setup --yarn`）
 - [x] RubyGems・bundler の guard（v0.5.19。`guard setup --bundler`）
-- [ ] AI エージェントのスキル・MCP サーバー：一覧の作成、更新ごとの検査（agent-files-audit を呼ぶ）、MCP サーバーの通信と子プロセスの検知（v0.5.20 予定）
-- [ ] エディタの拡張機能（VS Code・Cursor・Open VSX）：入っている拡張と公開の削除・悪性の一覧の照合（v0.5.21 予定）
-- [ ] Web サーバー向けのルール（PHP・WordPress）：Web サーバーのプロセスからのシェルの起動・見慣れない宛先・公開フォルダへの新しい .php（v0.5.22 予定）
-- [ ] ブラウザの拡張機能：入っている拡張と、報告された悪性の ID の照合（v0.5.23 予定）
+- [x] CI（GitHub Actions）の guard（v0.5.20。`action/guard`・`action/guard-report`）
+- [ ] AI エージェントのスキル・MCP サーバー：一覧の作成、更新ごとの検査（agent-files-audit を呼ぶ）、MCP サーバーの通信と子プロセスの検知
+- [ ] エディタの拡張機能（VS Code・Cursor・Open VSX）：入っている拡張と公開の削除・悪性の一覧の照合
+- [ ] Web サーバー向けのルール（PHP・WordPress）：Web サーバーのプロセスからのシェルの起動・見慣れない宛先・公開フォルダへの新しい .php
+- [ ] ブラウザの拡張機能：入っている拡張と、報告された悪性の ID の照合
 - [ ] NuGet の一覧、crates.io・Go・Composer の guard、コンテナのイメージ
 - [ ] 新規登録ドメイン（NRD）フィード、syslog / SIEM 連携
 
