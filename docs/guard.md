@@ -143,7 +143,7 @@ bundler と gem は、どちらも compact index で取得します（bundler 4.
 - **設定**：`kanmonctl guard setup --bundler` が、`~/.bundle/config` に rubygems.org の mirror（`bundle config set --global mirror.https://rubygems.org …` と同じ形）を、`~/.gemrc` の `:sources:` に guard を書きます。`:sources:` の rubygems.org は guard に替え、元の値を印（`# kanmon guard: …`）に残すので、`remove` で戻ります。`:sources:` が 1 行の形（`[..]`）のときは書き換えずに手順を出します
 - **ロックファイル**：mirror なので、Gemfile.lock には `remote: https://rubygems.org/` が残ります（guard の URL は残りません）
 - **止まり方**：止める版は `/info` から外れるので、`bundle lock`・`gem install` は「見つからない」で止まります。Gemfile.lock で版が固定されていても、bundler は版の一覧に無いものとして入れません。`.gem` を直接頼んだときは 403 です
-- **`/info` の中身の sha-256**：rubygems.org は `/info` に中身の sha-256（`repr-digest`）を付けます。guard は中身を変えるのでこれを返しません（返すと bundler が「checksum が合わない」と止まります）。`/versions` に載っている確認用の値とも合わなくなりますが、bundler・gem の動きは変わりません（確認済み）
+- **`/info` の中身の sha-256**：rubygems.org は `/info` に中身の sha-256（`repr-digest`）を付けます。guard は中身を変えるのでこれを返しません（返すと bundler が「checksum が合わない」と止まります）。`/versions` に載っている確認用の値とも合わなくなりますが、bundler・gem の動きは変わりません（確認済み）。代わりに、返した中身の MD5 を ETag として付けます（bundler 1.x は ETag を中身の MD5 と照らし、合わなければ止まるため。macOS 標準の bundler 1.17.2）
 - **名前**：RubyGems は大文字と小文字で別の gem ですが、悪性の一覧の照合は大文字小文字を区別しません（ロックファイルの照合と同じ。止める側に倒れる）
 - **対象**：Gemfile の `source "https://rubygems.org"` だけです。ほかの `source`（社内の gem サーバー等）と `git:`・`path:` の依存は guard を通りません
 

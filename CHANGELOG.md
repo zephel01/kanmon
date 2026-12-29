@@ -13,6 +13,7 @@
   - `kanmonctl guard setup --bundler`：`~/.bundle/config` に rubygems.org の mirror、`~/.gemrc` の `:sources:` に guard を書く（印つき。`remove` で元に戻す）。Gemfile.lock には `remote: https://rubygems.org/` が残る。`status` に bundler・gem の行
   - G1r（+60）：bundler・gem を guard に向けたのに、ruby（bundle・gem）が rubygems.org へ直接つないだ。G2 は `~/.bundle/config`・`~/.gemrc` の取得先の変更も見る。イベントに `kanmon.guard_rubygems`。同梱ルールは 131 件
   - 悪性の一覧の RubyGems（約 4,400 件）が、入れる前に止める対象になる
+  - `/info` には、返した中身の MD5 を ETag として付ける（bundler 1.x は ETag を中身の MD5 と照らす。macOS 標準の bundler 1.17.2 で確認）
 ### 修正
 - kanmond が guard の判定を受け取るとき、止めた判定は受け手が詰まっていても捨てないようにした（ほかの知らせは従来どおり、詰まっていたら捨てる）
 

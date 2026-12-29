@@ -14,6 +14,8 @@ serde_json.workspace = true
 clap.workspace = true
 chrono.workspace = true
 libc.workspace = true
+# bundler 1.x は /info の ETag を中身の MD5 と照らすので、外した後の中身の MD5 を付ける（v0.5.19）
+md-5.workspace = true
 # 127.0.0.1 だけで待ち受ける小さな HTTP サーバー
 tiny_http = "0.12"
 

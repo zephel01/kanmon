@@ -715,12 +715,18 @@ fn gem_info(st: &State, f: &dyn Fetcher, name: &str) -> Reply {
         Err(e) => return unverifiable(Eco::Rubygems, name, None, "meta", &format!("上流に届きません: {e:#}")),
     };
     let (out, removed, kept) = guard::filter_gem_info(text.as_str().unwrap_or(""), name, &db, &p);
+    // bundler 1.x は ETag を中身の MD5（引用符つき）と照らし、合わなければ止まる（macOS 標準の bundler 1.17.2 で確認）。
+    // 新しい bundler は中身の sha-256（repr-digest）を見るので、こちらは付けない（上流の値は外した後の中身と合わない）
+    let etag = {
+        use md5::Digest as _;
+        format!("\"{:x}\"", md5::Md5::digest(out.as_bytes()))
+    };
     let mut rep = Reply {
         status: 200,
         ctype: "text/plain; charset=utf-8",
         body: Body::Bytes(out.into_bytes()),
         decisions: vec![],
-        headers: vec![],
+        headers: vec![("etag".into(), etag)],
     };
     rep.decisions = if kept == 0 && !removed.is_empty() {
         vec![all_removed(Eco::Rubygems, name, &removed)]
@@ -1123,7 +1129,12 @@ mod tests {
             t.starts_with("---\n3.1.7 |") && t.contains("\n3.1.6 |") && !t.contains("3.1.8") && !t.contains("3.2.9"),
             "{t}"
         );
-        assert!(r.headers.is_empty());
+        // ETag は返した中身の MD5（bundler 1.x 用）。repr-digest は付けない
+        assert_eq!(r.headers.len(), 1);
+        assert_eq!(
+            r.headers[0],
+            ("etag".to_string(), format!("\"{:x}\"", <md5::Md5 as md5::Digest>::digest(t.as_bytes())))
+        );
         assert_eq!(r.decisions.len(), 1);
         assert_eq!((r.decisions[0].reason.as_str(), r.decisions[0].id.as_deref()), ("malicious", Some("MAL-R")));
         // /gems：通す版は sha256 を照合して渡す
