@@ -168,6 +168,43 @@ bundler と gem は、どちらも compact index で取得します（bundler 4.
 
 `npm publish`・`npm login` は guard を通らないので、レジストリへ直接行ってください（G1 が出ます）。
 
+## CI（GitHub Actions、v0.5.20）
+
+CI のジョブの中で guard を立ち上げ、そのジョブの `npm ci`・`pip install`・`bundle install` などを通します。手元の kanmond は要りません（判定は guard だけで完結し、止めたものはジョブの Summary と注記に出します）。
+
+```yaml
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: zephel01/kanmon/action/guard@<コミットの SHA>   # 入れる手順より前に置く
+      - run: npm ci
+      - run: pip install -r requirements.txt
+      - uses: zephel01/kanmon/action/guard-report@<コミットの SHA>
+        if: always()                                       # 止めて失敗したときも Summary を出す
+```
+
+- **guard** が行うこと
+  - リリースの `kanmon-guard-<版>-x86_64-linux.tar.gz` を取り、`gh attestation verify` で kanmon の `release.yml` が作ったものかを確かめてから使う（確かめられなければ止める）
+  - 悪性の一覧を kanmon-data から取る。署名は kanmon-guard に埋め込んだ公開鍵で確かめる（合わない・7 日より古ければ、すべて止める）
+  - 127.0.0.1 で guard を立ち上げ、このジョブの取得先を guard に向ける：`npm_config_registry`（npm・pnpm・npx。yarn 1・bun もパッケージ情報はここから取る）、`YARN_NPM_REGISTRY_SERVER` と `YARN_UNSAFE_HTTP_WHITELIST`（yarn 2 以降）、`PIP_INDEX_URL`（pip）、ランナーの `~/.bundle/config` の mirror（bundler）と `~/.gemrc` の `:sources:`（gem。既に `:sources:` があれば書き換えない）。uv は `ecosystems` に `uv` を足したときだけ（`UV_CONFIG_FILE` の proxy-index。試験的）
+  - ロックファイルの取得先は元のまま（手元の guard と同じ）。ロックファイルで固定した版も、渡す前に判定とハッシュの照合をする
+- **guard-report** が行うこと：止めたものを表にしてジョブの Summary に出し、1 件ずつ `::error` の注記にする。guard を止める。止めたものがあればステップを失敗にする（`fail-on-block: "false"` で失敗にしない）
+
+| guard の入力 | 既定 | 意味 |
+|---|---|---|
+| `version` | `latest` | 使う kanmon-guard の版（0.5.20 以降） |
+| `cooldown-days` | `3` | 公開からこの日数より新しい版を止める（0 で無効） |
+| `ecosystems` | `npm,pip,yarn,bundler,gem` | guard に向けるもの（`uv` は足したときだけ） |
+| `port` | `18873` | 待ち受けのポート（127.0.0.1） |
+| `token` | `github.token` | リリースの取得と証明の確かめに使う |
+
+- `uses:` はタグではなくコミットの SHA で固定してください（Action 自体の差し替えを防ぐため）
+- 今は Linux（x86_64）のランナーだけです。macOS・Windows のランナーでは失敗にします
+- 守るのは「取得先の設定に従うツール」の取得だけです。`--registry` などで直接レジストリを指定した取得、`curl` での取得、ビルド中のスクリプトの通信は見ません（ジョブの通信の監視は今は入れていません）
+- クールダウンで止まった版は、日がたてば通ります。急ぎの修正版を入れたいときは、その手順だけ `cooldown-days: "0"` の別のジョブにするか、guard の前で入れてください（悪性の一覧の照合も外れます）
+
 ## 対象外
 
 - **uv の既定の設定**：`guard setup --uv` を使わない限り、uv は対象外（pip.conf の `index-url` を uv に読ませると、uv.lock に代理の URL が残るため）。ロックファイルの照合（v0.5.12）で守る
@@ -194,5 +231,6 @@ bundler と gem は、どちらも compact index で取得します（bundler 4.
 | `--work-dir` | 一時ディレクトリ | 取得中のファイルを置く場所（作ってすぐ名前を消す） |
 | `--max-meta-mb` / `--max-file-mb` | 200 / 500 | パッケージ情報・tarball の上限【要検証：実在の大きいもので調整】 |
 | `--workers` | 16 | 同時に扱う要求の数 |
+| `--decisions-log` | なし | 判定を 1 行 1 件の JSON で追記するファイル（CI の Action が使う。v0.5.20） |
 
 パッケージ情報は 5 分だけ覚えます（合計 512 MiB まで）。

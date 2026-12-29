@@ -1,0 +1,17 @@
+name: kanmon guard report
+description: kanmon guard が止めたもの・通したものをジョブの Summary と注記に出し、guard を止める。最後に if：always() で置く
+author: zephel01
+branding:
+  icon: shield
+  color: blue
+inputs:
+  fail-on-block:
+    description: 止めたものがあれば、このステップも失敗にする（取得が失敗してジョブが落ちていない場合のため）
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        KG_FAIL_ON_BLOCK: ${{ inputs.fail-on-block }}
+      run: bash "$GITHUB_ACTION_PATH/report.sh"

@@ -59,6 +59,21 @@ struct Args {
     /// 同時に扱う要求の数
     #[arg(long, default_value_t = 16)]
     workers: usize,
+    /// 判定を 1 行 1 件の JSON で追記するファイル（CI の Action が止めた理由を Summary に出すため。v0.5.20）
+    #[arg(long)]
+    decisions_log: Option<PathBuf>,
+}
+
+/// 判定の記録先（--decisions-log）
+static DECISIONS_LOG: std::sync::OnceLock<std::sync::Mutex<std::fs::File>> = std::sync::OnceLock::new();
+
+fn log_decision(v: &serde_json::Value) {
+    if let Some(m) = DECISIONS_LOG.get() {
+        if let Ok(mut f) = m.lock() {
+            use std::io::Write;
+            let _ = writeln!(f, "{v}");
+        }
+    }
 }
 
 fn default_mal_file() -> PathBuf {
@@ -167,7 +182,9 @@ fn serve_one(st: &State, f: &dyn kanmon_net::Fetcher, ev: &events::Sender, mut r
         } else {
             st.served.fetch_add(1, Ordering::Relaxed);
         }
-        ev.send(events::decision_line(d, port, now));
+        let line = events::decision_line(d, port, now);
+        log_decision(&line);
+        ev.send(line);
     }
     let mut hs = vec![header("Content-Type", reply.ctype), header("Cache-Control", "no-store")];
     for (k, v) in &reply.headers {
@@ -216,6 +233,14 @@ fn main() -> anyhow::Result<()> {
         max_meta: a.max_meta_mb << 20,
         max_file: a.max_file_mb << 20,
     };
+    if let Some(p) = &a.decisions_log {
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+            .map_err(|e| anyhow::anyhow!("--decisions-log {} を開けません: {e}", p.display()))?;
+        let _ = DECISIONS_LOG.set(std::sync::Mutex::new(f));
+    }
     let sock = a.events_socket.unwrap_or_else(default_events_socket);
     let ev = if sock.is_empty() { events::Sender::none() } else { events::Sender::start(Some(sock.into())) };
     let st = Arc::new(State::new(cfg));
