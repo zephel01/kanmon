@@ -110,7 +110,22 @@ detections:
     points: 60
     description: kanmon guard がパッケージを止めた（公開直後・確かめられない・ハッシュ不一致 等。理由は kanmon.guard.reason）
     kinds: [package]
-    when: { field: kanmon.guard.decision, op: eq, value: block }
+    when:
+      all:
+        - { field: kanmon.guard.decision, op: eq, value: block }
+        - not: { field: kanmon.guard.reason, op: eq, value: unreachable }
+
+  # レジストリに届かずに止めたもの（名前が引けない・つながらない・時間切れ・上流の 5xx）は、悪性や公開直後の判定ではなく
+  # ネットワークの一時的な不調なので、G3 と分けて軽くする（v0.5.21）。止める動きは同じ
+  - id: G3n
+    name: guard_blocked_unreachable
+    points: 30
+    description: レジストリに届かずに止めた（ネットワークの一時的な不調。悪性の判定ではない。戻ってからやり直せば通る）
+    kinds: [package]
+    when:
+      all:
+        - { field: kanmon.guard.decision, op: eq, value: block }
+        - { field: kanmon.guard.reason, op: eq, value: unreachable }
 
   - id: G3m
     name: guard_blocked_malicious

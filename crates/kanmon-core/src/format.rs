@@ -229,6 +229,9 @@ fn guard_text(v: &Value, level: &str, score: i64) -> (String, String) {
         .to_string();
     let what = match (kind, decision) {
         ("guard", _) => "kanmon guard の一時的な素通しが始まった".to_string(),
+        (_, "block") if s(v, "kanmon.guard.reason") == Some("unreachable") => {
+            format!("{eco} {pkg} を止めた（レジストリに届かない）")
+        }
         (_, "block") => format!("{eco} {pkg} を止めた"),
         (_, "filter") => format!("{eco} {pkg} の情報から既知の悪性の版を外した"),
         (_, "recheck") if s(v, "package.name").is_none() => {
@@ -265,7 +268,12 @@ fn guard_text(v: &Value, level: &str, score: i64) -> (String, String) {
             lines.push(format!("  親: {}", chain.join(" ← ")));
         }
     }
-    if decision == "block" {
+    if decision == "block" && s(v, "kanmon.guard.reason") == Some("unreachable") {
+        lines.push(
+            "  ※ レジストリに届かなかったので止めました（悪性の判定ではありません）。ネットワークが戻ってからやり直せば通ります"
+                .into(),
+        );
+    } else if decision == "block" {
         lines
             .push("  ※ 入れる前に止めたので、手元には入っていません。急ぐときは sudo kanmonctl guard pause 15m".into());
     }
@@ -583,6 +591,17 @@ mod tests {
         assert!(title.contains("ローカルの IP を公開しているドメイン"), "{title}");
         assert!(body.contains("暗号化 DNS（DoH）の答え: 127.0.0.1"), "{body}");
         assert!(body.contains("TTL: 170713 秒"), "{body}");
+    }
+
+    #[test]
+    fn guard_unreachable_text() {
+        let v = serde_json::json!({"network": {"kind": "package"}, "package": {"name": "@xai-official/grok", "type": "npm"},
+            "kanmon": {"level": "notice", "score": 30, "guard": {"decision": "block", "reason": "unreachable",
+                "detail": "レジストリに届きません: 取得できません: Dns Failed"}}});
+        let (title, body) = guard_text(&v, "notice", 30);
+        assert_eq!(title, "kanmon NOTICE 30点: npm @xai-official/grok を止めた（レジストリに届かない）");
+        assert!(body.contains("悪性の判定ではありません"), "{body}");
+        assert!(!body.contains("guard pause"), "{body}");
     }
 
     #[test]

@@ -2005,13 +2005,7 @@ impl Monitor {
                 }
             }
         }
-        let dedup = format!(
-            "guard|{}|{}|{}|{}",
-            facts.decision,
-            facts.reason,
-            e.package.as_ref().map(|p| p.name.as_str()).unwrap_or(""),
-            e.package.as_ref().and_then(|p| p.version.as_deref()).unwrap_or("")
-        );
+        let dedup = guard_dedup_key(&facts.decision, &facts.reason, e.package.as_ref());
         e.kanmon.guard = Some(facts);
         let mut v = serde_json::to_value(&e)?;
         let out = scoring::apply(&mut v, &self.dets, &self.rules, &self.cfg.thresholds);
@@ -2285,6 +2279,19 @@ fn is_model_host(d: &str) -> bool {
         || d.ends_with(".r2.cloudflarestorage.com")
 }
 
+/// guard の通知の抑制キー。レジストリに届かずに止めたもの（`unreachable`）は、名前を含めずに 1 つのキーにする
+/// （ネットワークが切れている間は、続けて取りに来た別々のパッケージで通知が並ぶため。履歴には 1 件ずつ残る。v0.5.21）
+fn guard_dedup_key(decision: &str, reason: &str, pkg: Option<&kanmon_core::event::PackageField>) -> String {
+    if decision == "block" && reason == "unreachable" {
+        return "guard|block|unreachable".into();
+    }
+    format!(
+        "guard|{decision}|{reason}|{}|{}",
+        pkg.map(|p| p.name.as_str()).unwrap_or(""),
+        pkg.and_then(|p| p.version.as_deref()).unwrap_or("")
+    )
+}
+
 /// 仕込みの走査の結果に、guard へ向けた uv の proxy-index があるか（G1u の前提）
 /// 頼んだプロセスの短い書き方（例：`npm ← node ← claude`）。親は 3 つまで
 fn seen_by(p: &ev::Process) -> String {
@@ -2316,6 +2323,25 @@ fn guard_uv_of(items: &[kanmon_core::persist::Item]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guard_dedup_groups_unreachable() {
+        let p = |n: &str| kanmon_core::event::PackageField { name: n.into(), version: None, type_: "npm".into() };
+        // 届かずに止めたものは、名前が違っても 1 つのキー
+        assert_eq!(
+            guard_dedup_key("block", "unreachable", Some(&p("a"))),
+            guard_dedup_key("block", "unreachable", Some(&p("b")))
+        );
+        // ほかは名前ごと
+        assert_ne!(
+            guard_dedup_key("block", "cooldown", Some(&p("a"))),
+            guard_dedup_key("block", "cooldown", Some(&p("b")))
+        );
+        assert_ne!(
+            guard_dedup_key("block", "unverifiable", Some(&p("a"))),
+            guard_dedup_key("block", "unreachable", Some(&p("a")))
+        );
+    }
 
     #[test]
     fn dest_key_scopes() {
