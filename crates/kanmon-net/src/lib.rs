@@ -42,6 +42,67 @@ impl std::fmt::Display for StatusError {
 
 impl std::error::Error for StatusError {}
 
+/// 上流に届かなかった（v0.5.21）。名前が引けない・つながらない・時間切れ・途中で切れた。
+/// TLS の失敗（証明書の検証等）は含めない（届いたが相手を確かめられなかったので、別に扱う）
+#[derive(Debug)]
+pub struct Unreachable(pub String);
+
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unreachable {}
+
+/// エラーが「上流に届かなかった」ものか（ネットワークの一時的な不調。上流の 5xx・429 も含める）
+pub fn is_unreachable(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Unreachable>().is_some() || matches!(status_of(e), Some(c) if c >= 500 || c == 429)
+}
+
+/// 一時的な不調で起きる io のエラーか
+fn io_unreachable(k: std::io::ErrorKind) -> bool {
+    use std::io::ErrorKind as K;
+    matches!(
+        k,
+        K::TimedOut
+            | K::WouldBlock
+            | K::ConnectionRefused
+            | K::ConnectionReset
+            | K::ConnectionAborted
+            | K::NotConnected
+            | K::BrokenPipe
+            | K::UnexpectedEof
+            | K::AddrNotAvailable
+            | K::HostUnreachable
+            | K::NetworkUnreachable
+            | K::NetworkDown
+            | K::Interrupted
+    )
+}
+
+/// ureq の通信のエラーが「届かなかった」ものか。中に io のエラーがあればその種類で決める
+/// （TLS の検証の失敗は InvalidData の io のエラーとして入るので、届かないとはしない）
+fn transport_unreachable(t: &ureq::Transport) -> bool {
+    let mut src = std::error::Error::source(t);
+    while let Some(x) = src {
+        if let Some(io) = x.downcast_ref::<std::io::Error>() {
+            return io_unreachable(io.kind());
+        }
+        src = x.source();
+    }
+    matches!(t.kind(), ureq::ErrorKind::Dns | ureq::ErrorKind::ProxyConnect)
+}
+
+/// ureq の状態以外のエラーを、届かなかったものとそれ以外に分ける
+fn transport_error(verb: &str, e: ureq::Error) -> anyhow::Error {
+    let msg = format!("{verb}: {e}");
+    match &e {
+        ureq::Error::Transport(t) if transport_unreachable(t) => Unreachable(msg).into(),
+        _ => anyhow!(msg),
+    }
+}
+
 /// エラーが上流の HTTP の状態（404 等）なら、その番号
 pub fn status_of(e: &anyhow::Error) -> Option<u16> {
     e.downcast_ref::<StatusError>().map(|s| s.code)
@@ -145,7 +206,7 @@ impl HttpFetcher {
                 Ok(r) => r,
                 Err(ureq::Error::Status(code, r)) if (300..400).contains(&code) => r,
                 Err(ureq::Error::Status(code, _)) => return Err(StatusError { code, url: cur }.into()),
-                Err(e) => return Err(anyhow!("取得できません: {e}")),
+                Err(e) => return Err(transport_error("取得できません", e)),
             };
             if (300..400).contains(&resp.status()) {
                 let loc = resp.header("location").ok_or_else(|| anyhow!("リダイレクト先がありません"))?;
@@ -169,7 +230,13 @@ fn copy_limited(r: impl Read, max: u64, out: &mut dyn Write) -> Result<u64> {
     let mut buf = vec![0u8; 64 * 1024];
     let mut n = 0u64;
     loop {
-        let k = r.read(&mut buf)?;
+        let k = match r.read(&mut buf) {
+            Ok(k) => k,
+            Err(e) if io_unreachable(e.kind()) => {
+                return Err(Unreachable(format!("受け取りの途中で切れました: {e}")).into())
+            }
+            Err(e) => return Err(e.into()),
+        };
         if k == 0 {
             break;
         }
@@ -214,7 +281,7 @@ impl Fetcher for HttpFetcher {
         let resp = match r.call() {
             Ok(x) => x,
             Err(ureq::Error::Status(_, x)) => x,
-            Err(e) => return Err(anyhow!("取得できません: {e}")),
+            Err(e) => return Err(transport_error("取得できません", e)),
         };
         let status = resp.status();
         let headers =
@@ -232,7 +299,7 @@ impl Fetcher for HttpFetcher {
         let resp = match self.agent.post(url).set("Content-Type", content_type).send_bytes(body) {
             Ok(r) => r,
             Err(ureq::Error::Status(_, r)) => r,
-            Err(e) => return Err(anyhow!("送れません: {e}")),
+            Err(e) => return Err(transport_error("送れません", e)),
         };
         let code = resp.status();
         let mut v = vec![];
@@ -272,5 +339,48 @@ mod tests {
         assert_eq!(status_of(&e), Some(404));
         assert!(e.to_string().contains("HTTP 404"));
         assert_eq!(status_of(&anyhow!("other")), None);
+    }
+
+    #[test]
+    fn unreachable_is_visible() {
+        let e: anyhow::Error = Unreachable("取得できません: Dns Failed".into()).into();
+        assert!(is_unreachable(&e));
+        // 文脈を足しても見分けられる
+        assert!(is_unreachable(&e.context("パッケージ情報")));
+        for (code, want) in [(503, true), (500, true), (429, true), (404, false), (403, false)] {
+            let e: anyhow::Error = StatusError { code, url: "https://pypi.org/x".into() }.into();
+            assert_eq!(is_unreachable(&e), want, "{code}");
+        }
+        assert!(!is_unreachable(&anyhow!("応答が大きすぎます")));
+    }
+
+    struct ErrRead(std::io::ErrorKind);
+    impl Read for ErrRead {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(self.0, "x"))
+        }
+    }
+
+    #[test]
+    fn read_errors() {
+        let e = copy_limited(ErrRead(std::io::ErrorKind::TimedOut), 10, &mut vec![]).unwrap_err();
+        assert!(is_unreachable(&e), "{e}");
+        let e = copy_limited(ErrRead(std::io::ErrorKind::ConnectionReset), 10, &mut vec![]).unwrap_err();
+        assert!(is_unreachable(&e), "{e}");
+        // TLS の失敗は InvalidData で来る。届かないとはしない
+        let e = copy_limited(ErrRead(std::io::ErrorKind::InvalidData), 10, &mut vec![]).unwrap_err();
+        assert!(!is_unreachable(&e), "{e}");
+    }
+
+    #[test]
+    fn refused_connection_is_unreachable() {
+        // 閉じたローカルのポートへの接続（拒否される）
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        drop(l);
+        let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(2)).build();
+        let e = agent.get(&format!("http://127.0.0.1:{port}/")).call().unwrap_err();
+        let e = transport_error("取得できません", e);
+        assert!(is_unreachable(&e), "{e}");
     }
 }

@@ -36,7 +36,7 @@ pub struct Decision {
     pub name: String,
     pub version: Option<String>,
     pub block: bool,
-    /// malicious / cooldown / no_time / malformed / unverifiable / hash_mismatch / all_removed / paused / ok
+    /// malicious / cooldown / no_time / malformed / unverifiable / unreachable / hash_mismatch / all_removed / paused / ok
     pub reason: String,
     pub id: Option<String>,
     pub detail: String,
@@ -145,12 +145,26 @@ fn ready(st: &State) -> std::result::Result<(Policy, std::sync::Arc<kanmon_core:
 }
 
 fn unverifiable(eco: Eco, name: &str, version: Option<&str>, what: &'static str, msg: &str) -> Reply {
+    fail(eco, name, version, what, "unverifiable", msg)
+}
+
+/// 上流から取れなかった。届かなかった（名前が引けない・つながらない・時間切れ・上流の 5xx）なら
+/// `unreachable`、それ以外（TLS の失敗・大きすぎる等）は `unverifiable`。どちらも止める（v0.5.21）
+fn upstream_failed(eco: Eco, name: &str, version: Option<&str>, what: &'static str, e: &anyhow::Error) -> Reply {
+    if kanmon_net::is_unreachable(e) {
+        fail(eco, name, version, what, "unreachable", &format!("レジストリに届きません: {e:#}"))
+    } else {
+        unverifiable(eco, name, version, what, &format!("上流から取れません: {e:#}"))
+    }
+}
+
+fn fail(eco: Eco, name: &str, version: Option<&str>, what: &'static str, reason: &str, msg: &str) -> Reply {
     Reply::error(503, msg).with(Decision {
         eco,
         name: name.into(),
         version: version.map(str::to_string),
         block: true,
-        reason: "unverifiable".into(),
+        reason: reason.into(),
         id: None,
         detail: msg.into(),
         what,
@@ -275,7 +289,7 @@ fn npm(st: &State, f: &dyn Fetcher, r: &Req, rest: &str) -> Reply {
     let doc = match st.npm_doc(f, &name) {
         Ok(Some(d)) => d,
         Ok(None) => return Reply::error(404, "見つかりません"),
-        Err(e) => return unverifiable(Eco::Npm, &name, None, "meta", &format!("上流に届きません: {e:#}")),
+        Err(e) => return upstream_failed(Eco::Npm, &name, None, "meta", &e),
     };
     match file {
         None => npm_meta(&name, &doc, &db, &p, tarball_base(r)),
@@ -416,7 +430,7 @@ fn pypi_index(st: &State, f: &dyn Fetcher, r: &Req, raw: &str) -> Reply {
     let doc = match st.pypi_doc(f, &project) {
         Ok(Some(d)) => d,
         Ok(None) => return Reply::error(404, "見つかりません"),
-        Err(e) => return unverifiable(Eco::Pypi, &project, None, "meta", &format!("上流に届きません: {e:#}")),
+        Err(e) => return upstream_failed(Eco::Pypi, &project, None, "meta", &e),
     };
     let base = format!("http://{}/pypi/files/", r.host);
     let mut d = (*doc).clone();
@@ -467,7 +481,7 @@ fn pypi_file(st: &State, f: &dyn Fetcher, rest: &str) -> Reply {
     let doc = match st.pypi_doc(f, project) {
         Ok(Some(d)) => d,
         Ok(None) => return Reply::error(404, "見つかりません"),
-        Err(e) => return unverifiable(Eco::Pypi, project, None, "file", &format!("上流に届きません: {e:#}")),
+        Err(e) => return upstream_failed(Eco::Pypi, project, None, "file", &e),
     };
     // 索引にある（ファイル名と sha256 が両方一致する）ものだけを取る
     let entry = doc.get("files").and_then(Value::as_array).and_then(|fs| {
@@ -526,7 +540,7 @@ fn uv_index(st: &State, f: &dyn Fetcher, r: &Req, raw: &str) -> Reply {
     let doc = match st.pypi_doc(f, &project) {
         Ok(Some(d)) => d,
         Ok(None) => return Reply::error(404, "見つかりません"),
-        Err(e) => return unverifiable(Eco::Pypi, &project, None, "meta", &format!("上流に届きません: {e:#}")),
+        Err(e) => return upstream_failed(Eco::Pypi, &project, None, "meta", &e),
     };
     let base = format!("http://{}/uv/packages/", r.host);
     let mut d = (*doc).clone();
@@ -591,7 +605,7 @@ fn uv_file(st: &State, f: &dyn Fetcher, path: &str) -> Reply {
         let doc = match st.pypi_doc(f, project) {
             Ok(Some(d)) => d,
             Ok(None) => continue,
-            Err(e) => return unverifiable(Eco::Pypi, project, None, "file", &format!("上流に届きません: {e:#}")),
+            Err(e) => return upstream_failed(Eco::Pypi, project, None, "file", &e),
         };
         let hit = doc.get("files").and_then(Value::as_array).and_then(|fs| {
             fs.iter().find(|x| x.get("url").and_then(Value::as_str) == Some(upstream.as_str())).cloned()
@@ -712,7 +726,7 @@ fn gem_info(st: &State, f: &dyn Fetcher, name: &str) -> Reply {
     let text = match st.gem_info(f, name) {
         Ok(Some(t)) => t,
         Ok(None) => return Reply::error(404, "見つかりません"),
-        Err(e) => return unverifiable(Eco::Rubygems, name, None, "meta", &format!("上流に届きません: {e:#}")),
+        Err(e) => return upstream_failed(Eco::Rubygems, name, None, "meta", &e),
     };
     let (out, removed, kept) = guard::filter_gem_info(text.as_str().unwrap_or(""), name, &db, &p);
     // bundler 1.x は ETag を中身の MD5（引用符つき）と照らし、合わなければ止まる（macOS 標準の bundler 1.17.2 で確認）。
@@ -757,7 +771,7 @@ fn gem_file(st: &State, f: &dyn Fetcher, file: &str) -> Reply {
                 }
             }
             Ok(None) => {}
-            Err(e) => return unverifiable(Eco::Rubygems, name, None, "file", &format!("上流に届きません: {e:#}")),
+            Err(e) => return upstream_failed(Eco::Rubygems, name, None, "file", &e),
         }
     }
     let Some((name, g)) = found else { return Reply::error(404, "版の一覧にない gem です") };
@@ -853,7 +867,7 @@ fn fetch_verified(
         }
         Err(e) => match kanmon_net::status_of(&e) {
             Some(404) => Reply::error(404, "見つかりません"),
-            _ => unverifiable(eco, name, Some(ver), what, &format!("取得できません: {e:#}")),
+            _ => upstream_failed(eco, name, Some(ver), what, &e),
         },
     }
 }
@@ -879,6 +893,13 @@ mod tests {
                 .get(url)
                 .cloned()
                 .ok_or_else(|| anyhow::Error::from(kanmon_net::StatusError { code: 404, url: url.into() }))?;
+            // 失敗の真似（v0.5.21）：届かない・上流の 503・それ以外の失敗
+            match d.as_slice() {
+                b"!unreachable" => return Err(kanmon_net::Unreachable("Dns Failed".into()).into()),
+                b"!503" => return Err(kanmon_net::StatusError { code: 503, url: url.into() }.into()),
+                b"!tls" => anyhow::bail!("tls connection init failed: invalid peer certificate"),
+                _ => {}
+            }
             if d.len() as u64 > max {
                 anyhow::bail!("大きすぎる");
             }
@@ -1210,6 +1231,29 @@ mod tests {
         st.set_now_for_test(NOW + 30 * 86_400);
         let r = handle(&st, &f, &req("/npm/is-number"));
         assert_eq!((r.status, r.decisions[0].reason.as_str()), (503, "unverifiable"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn upstream_failures_are_told_apart() {
+        let d = std::env::temp_dir().join(format!("kg-unreach-{}", std::process::id()));
+        let st = state(&d);
+        let mut f = npm_fake();
+        for (name, how, want) in
+            [("a", "!unreachable", "unreachable"), ("b", "!503", "unreachable"), ("c", "!tls", "unverifiable")]
+        {
+            f.m.insert(format!("https://registry.npmjs.org/{name}"), how.as_bytes().to_vec());
+            let r = handle(&st, &f, &req(&format!("/npm/{name}")));
+            assert_eq!((r.status, r.decisions[0].reason.as_str()), (503, want), "{name}");
+            assert!(r.decisions[0].block);
+        }
+        // tarball の取得で届かなかった
+        let tb = f.m.keys().find(|k| k.ends_with(".tgz")).cloned().unwrap();
+        f.m.insert(tb.clone(), b"!unreachable".to_vec());
+        let path = tb.replace("https://registry.npmjs.org/", "/npm/");
+        let r = handle(&st, &f, &req(&path));
+        assert_eq!(r.decisions[0].reason, "unreachable", "{path}");
+        assert!(r.decisions[0].detail.contains("レジストリに届きません"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

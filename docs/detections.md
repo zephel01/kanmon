@@ -93,7 +93,7 @@ detections:
 | `kanmon.bytes.out` / `window_s` | 1 つの宛先へ窓（既定 10 分）の間に送ったバイト数（`bytes_report` のみ） |
 | `kanmon.persist.kind` / `change` / `detail` / `risky` | 居座りの種類（claude_hook / vscode_folderopen / pth_exec / workflow / git_hook / autostart / rc_pipe / pkg_registry（v0.5.10。`registry=…`・`index-url=…` の行だけを読む））、added / changed / removed、中身の要約、怪しい特徴（network / pipe_shell / inline_code / base64 / tmp_path。workflow は secrets_dump / secrets_send / oidc_token）（`persistence` のみ） |
 | `package.name` / `version` / `type` | 調べたパッケージ（`inspect`）、kanmon guard が判定したパッケージ（`package`、v0.5.10）。type は pypi / npm。PyPI の名前は PEP 503 で正規化したもの |
-| `kanmon.guard.decision` / `reason` / `id` / `detail` / `what` / `paused_until` | kanmon guard の判定（`package`・`guard`、v0.5.10）：block（止めた）/ filter（パッケージ情報から悪性の版だけを外した）/ allow（通した）/ pause（素通しが始まった）/ recheck（以前通した版が、悪性の一覧の更新で後から当たった。kanmond が出す、v0.5.16）。理由は malicious / cooldown / no_time / malformed / unverifiable / hash_mismatch / all_removed / paused / ok。`id` は悪性一覧の OSV の id、`what` は tarball / file / meta、`paused_until` は素通しの期限（UNIX 秒）。[docs/guard.md](guard.md) |
+| `kanmon.guard.decision` / `reason` / `id` / `detail` / `what` / `paused_until` | kanmon guard の判定（`package`・`guard`、v0.5.10）：block（止めた）/ filter（パッケージ情報から悪性の版だけを外した）/ allow（通した）/ pause（素通しが始まった）/ recheck（以前通した版が、悪性の一覧の更新で後から当たった。kanmond が出す、v0.5.16）。理由は malicious / cooldown / no_time / malformed / unverifiable / unreachable（レジストリに届かない。v0.5.21）/ hash_mismatch / all_removed / paused / ok。`id` は悪性一覧の OSV の id、`what` は tarball / file / meta、`paused_until` は素通しの期限（UNIX 秒）。[docs/guard.md](guard.md) |
 | `kanmon.guard_active` | kanmond の `[guard] enabled = true`（npm・pip が guard を通る前提）。G1・G2 の前提（v0.5.10） |
 | `kanmon.guard_rubygems` | guard_active で、かつ利用者の `~/.bundle/config` の rubygems.org の mirror か `~/.gemrc` の `:sources:` が guard（居座りの走査で読む）。G1r の前提（v0.5.19） |
 | `kanmon.guard_uv` | guard_active で、かつ利用者の `uv.toml` に guard の proxy-index がある（居座りの走査で読む）。G1u の前提（v0.5.15） |
@@ -217,7 +217,8 @@ detections:
 | G1r | bundler・gem を guard に向けた（`kanmon.guard_rubygems`）のに、ruby（bundle・gem）が `rubygems.org` へ直接つないだ（v0.5.19） | +60 |
 | G1u | uv を guard に向けた（`kanmon.guard_uv`）のに、uv の本体か配下が `pypi.org`・`files.pythonhosted.org` へ直接つないだ（v0.5.15） | +60 |
 | G2 | `~/.npmrc`・pip.conf・`uv.toml` の proxy-index・`~/.yarnrc.yml` の `npmRegistryServer`（v0.5.18）の取得先が guard 以外に変わった、または guard の行が消えた | +30 |
-| G3 / G3m | guard が止めた / 止めたのは既知の悪性パッケージ（合わせて critical） | +60 / +40 |
+| G3 / G3m | guard が止めた（レジストリに届かないものを除く） / 止めたのは既知の悪性パッケージ（合わせて critical） | +60 / +40 |
+| G3n | guard がレジストリに届かずに止めた（名前が引けない・つながらない・時間切れ・上流の 5xx。悪性の判定ではない。v0.5.21） | +30 |
 | G4 | 一時的な素通しが始まった | +30 |
 | G5 | パッケージ情報から既知の悪性の版だけを外した（ほかの版は入れられる） | +30 |
 | G6 | 以前 guard が通した版が、後から既知の悪性の一覧に載った（`kanmon.guard.decision = recheck`、v0.5.16） | +100 |

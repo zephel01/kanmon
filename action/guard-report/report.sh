@@ -37,7 +37,7 @@ for l in lines:
 
 REASON = {
     "malicious": "既知の悪性", "cooldown": "公開から日が浅い", "no_time": "公開日時が分からない",
-    "unverifiable": "確かめられない", "hash_mismatch": "ハッシュが合わない", "malformed": "形が読めない",
+    "unverifiable": "確かめられない", "unreachable": "レジストリに届かない", "hash_mismatch": "ハッシュが合わない", "malformed": "形が読めない",
     "all_removed": "全部の版を外した",
 }
 

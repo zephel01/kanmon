@@ -446,6 +446,20 @@ PY
   "$KANMONCTL" guard status --port 18873 > "$W/y-status.txt" 2>&1 || true
   sleep 1.5
   kill $GP 2>/dev/null; wait $GP 2>/dev/null || true
+  # レジストリに届かないとき（v0.5.21）：上流への代理を閉じたローカルのポートに向けた guard（18874）は、
+  # 止めて reason=unreachable（G3n、notice）。悪性・公開直後の G3 にはしない
+  runuser -u nobody -- env HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 "$KGUARD" --listen 127.0.0.1:18874 \
+    --mal-file "$G/mal.kmal.gz" --mal-pubkey "$PK" --events-socket "$W/guard.sock" --pause-file "$G/pause" \
+    --work-dir /tmp/kanmon-guard-harness 2> "$W/guard-unreach.log" &
+  GP=$!; sleep 1
+  python3 - > "$W/y-unreach.txt" <<'PY'
+import http.client, time
+c = http.client.HTTPConnection("127.0.0.1", 18874, timeout=30)
+c.request("GET", "/npm/is-number")
+r = c.getresponse(); print(r.status, r.read().decode(errors="replace")[:300]); time.sleep(1.5)
+PY
+  sleep 1
+  kill $GP 2>/dev/null; wait $GP 2>/dev/null || true
   echo ran > "$W/y-ran.txt"
 else
   echo "  （npm・minisign・kanmon-guard が無いか、registry.npmjs.org に届かないので Y は飛ばす）"
@@ -762,6 +776,11 @@ if os.path.exists(wd("y-ran.txt")):
     check("Y: 止めた判定に G3+G3m で critical、OSV の id、頼んだプロセス（python3）",
           bool(yb) and {"G3", "G3m"} <= sig(yb[0]) and yb[0]["kanmon"]["level"] == "critical"
           and yb[0]["kanmon"]["guard"].get("id") == "MAL-TEST-0001" and (yb[0]["process"].get("name") or "").startswith("python3"))
+    yn = find(lambda e: e["network"]["kind"] == "package" and e["kanmon"]["guard"]["decision"] == "block"
+              and e["kanmon"]["guard"].get("reason") == "unreachable")
+    check("Y: レジストリに届かないと 503 で止め、reason=unreachable は G3n（notice）で G3 にしない",
+          open(wd("y-unreach.txt")).read().startswith("503") and bool(yn)
+          and "G3n" in sig(yn[0]) and "G3" not in sig(yn[0]) and yn[0]["kanmon"]["level"] == "notice")
     yg = find(lambda e: e["network"]["kind"] == "connect" and "G1" in sig(e))
     check("Y: npm の配下から registry.npmjs.org へ直接つなぐと G1（guard の迂回）",
           bool(yg) and yg[0].get("destination", {}).get("domain") == "registry.npmjs.org")

@@ -413,8 +413,18 @@ pub enum GuardMsg {
     },
 }
 
-const REASONS: &[&str] =
-    &["malicious", "cooldown", "no_time", "malformed", "unverifiable", "hash_mismatch", "all_removed", "paused", "ok"];
+const REASONS: &[&str] = &[
+    "malicious",
+    "cooldown",
+    "no_time",
+    "malformed",
+    "unverifiable",
+    "unreachable",
+    "hash_mismatch",
+    "all_removed",
+    "paused",
+    "ok",
+];
 
 /// 新しい接続の知らせで、guard が「探し終えた」の返事を待っているか（`"ack": true`）。v0.5.12
 pub fn wants_ack(line: &str) -> bool {
