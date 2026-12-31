@@ -10,7 +10,8 @@
 # （2026-07、cereblab の調査）。「改善に協力」や --no-telemetry をオフにしても止まらなかった。
 # 設定を信じず、通信のほうで確かめる。
 #
-# lists の行：`*` を含む行は名前全体との glob、それ以外は同じ名前かその下の名前（sentry.io は o1.ingest.sentry.io にも当たる）
+# lists の行：`=` で始まる行はその名前だけ、`*` を含む行は名前全体との glob、それ以外は同じ名前かその下の名前
+# （sentry.io は o1.ingest.sentry.io にも当たる）
 lists:
   # クラウドのストレージ（上げる先）。ダウンロード（更新の取得等）は送信量にならないので、上げたときだけ H1 になる
   cloud_storage: [storage.googleapis.com, storage.cloud.google.com, "s3.amazonaws.com", "*.s3.amazonaws.com",
@@ -20,7 +21,10 @@ lists:
   # 利用状況・エラーの送り先（テレメトリ）
   agent_telemetry: [statsig.anthropic.com, statsig.com, featuregates.org, sentry.io, datadoghq.com, datadoghq.eu,
                     ddog-gov.com, mixpanel.com, segment.io, segment.com, amplitude.com, posthog.com, honeycomb.io,
-                    bugsnag.com, launchdarkly.com, play.googleapis.com, ab.chatgpt.com]
+                    bugsnag.com, launchdarkly.com, play.googleapis.com, ab.chatgpt.com,
+                    # Grok Build が起動時に mixpanel と同時につなぐ（実測。中身は見えないのでテレメトリと推測）。
+                    # 下の名前（cli-chat-proxy.grok.com 等）は含めない
+                    "=grok.com"]
   # モデルの API（推論）
   agent_model: [api.anthropic.com, api.openai.com, chatgpt.com, cli-chat-proxy.grok.com, api.x.ai,
                 generativelanguage.googleapis.com, cloudcode-pa.googleapis.com, aiplatform.googleapis.com,

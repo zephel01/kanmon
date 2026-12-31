@@ -14,16 +14,16 @@ Claude Code・Codex・Grok Build・Gemini CLI と、その派生版（opencode�
 
 | ハーネス | 目印 |
 |---|---|
-| claude | 実体 `claude`、`@anthropic-ai/claude-code`、`~/.local/share/claude/versions/` |
+| claude | 実体 `claude`、`@anthropic-ai/claude-code`、`~/.local/share/claude/versions/`、デスクトップアプリが入れたもの（`~/Library/Application Support/Claude/claude-code…`） |
 | codex | 実体 `codex`、`@openai/codex` |
 | grok | 実体 `grok`、`@xai-official/grok`、`~/.grok/bin/` |
 | gemini | 実体 `gemini`、`@google/gemini-cli` |
 | opencode・ccr・qwen・copilot・amp・crush・cursor-agent・aider・kimi・goose・droid | 実体の名前、またはパッケージのパス |
 
-親プロセスの列にハーネスがいるもの（ハーネスが起動した curl・MCP サーバー等）は `kanmon.agent_via = parent` になります。デスクトップアプリ（`.app/Contents/`）は対象外です。
+親プロセスの列にハーネスがいるもの（ハーネスが起動した curl・MCP サーバー等）は `kanmon.agent_via = parent` になります。名前は大文字小文字まで比べるので、デスクトップアプリ本体（`Claude`・`Claude Helper`・`Codex` 等）とその子プロセスは対象外です。
 
 ## 宛先の分類（`kanmon.agent_dest`）
-`detections/42-agent.yaml` の lists で分けます（上ほど優先）。自分の環境に合わせて足せます。
+`detections/42-agent.yaml` の lists で分けます（上ほど優先）。自分の環境に合わせて足せます。行は、`=` で始まればその名前だけ、`*` を含めば名前全体との glob、それ以外は同じ名前かその下の名前に当たります。
 
 | 分類 | lists | 例 |
 |---|---|---|

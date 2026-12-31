@@ -89,7 +89,7 @@ detections:
 | `kanmon.names_active` | DNS・SNI の観測が動いていて、起動から 5 分たっている。偽のときは「名前が無い」を判断に使わない |
 | `kanmon.profile.volume_ratio` / `volume_max` | いつもの形（送信量、`bytes_report`）：今回 ÷ これまでの最大、これまでの最大（バイト） |
 | `kanmon.dga_score` | 自動生成ドメインらしさ（0〜1、ドメインがあるときだけ） |
-| `kanmon.agent` | AI エージェントのハーネス（claude・codex・grok・gemini・opencode・ccr 等）。名前・実体のパス・スクリプトのパス（node 等で動くもの）から決める。デスクトップアプリ（`.app/Contents/`）は対象外（v0.5.22） |
+| `kanmon.agent` | AI エージェントのハーネス（claude・codex・grok・gemini・opencode・ccr 等）。名前・実体のパス・スクリプトのパス（node 等で動くもの）から決める。名前は大文字小文字まで比べ、デスクトップアプリ本体（`Claude` 等）は対象外（v0.5.22） |
 | `kanmon.agent_via` | `self`（ハーネス自身）/ `parent`（ハーネスが起動したプロセス。親の列にハーネスがいる）（v0.5.22） |
 | `kanmon.agent_dest` | 宛先の分類：`storage` / `telemetry` / `model` / `auth` / `sync` / `update` / `other`。`42-agent.yaml` の lists で決める（宛先の名前があるときだけ。v0.5.22） |
 | `kanmon.beacon.score` / `n` / `median_interval_s` / `mad_s` | ビーコン（`beacon_report` のみ） |

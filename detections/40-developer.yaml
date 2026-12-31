@@ -207,12 +207,14 @@ detections:
     when:
       all:
         - { field: network.scope, op: eq, value: internet }
-        # node 等で動くハーネス（Gemini CLI 等）は kanmon.agent で見る（v0.5.22）
+        # node 等で動くハーネス（Gemini CLI 等）・デスクトップアプリが入れた Claude Code は kanmon.agent で見る（v0.5.22）
         - any:
-            - { field: process.name, op: in, value: "@ai_clis", ci: true }
+            - all:
+                - { field: process.name, op: in, value: "@ai_clis", ci: true }
+                # CLI だけを見る。デスクトップアプリ（Claude.app 等）は同じ名前でも Web を取りに行く
+                - not: { field: process.executable, op: contains, value: ".app/Contents/" }
+            # kanmon.agent はデスクトップアプリ本体（Claude 等）を含まない
             - { field: kanmon.agent_via, op: eq, value: self }
-        # CLI だけを見る。デスクトップアプリ（Claude.app 等）は同じ名前でも Web を取りに行く
-        - not: { field: process.executable, op: contains, value: ".app/Contents/" }
         - { field: destination.registered_domain, op: exists }
         - { field: destination.registered_domain, op: not_in, value: "@ai_official", ci: true }
         # 公開サフィックス扱いの公式のドメイン（登録ドメインがサブドメインごとになる）は末尾で見る

@@ -20,12 +20,20 @@ struct Harness {
     marks: &'static [&'static str],
 }
 
-/// 既知のハーネス。exe は実体の名前と完全に一致、marks は実体・スクリプトのパスの一部
+/// 既知のハーネス。exe は名前・実体の名前と大文字小文字まで一致（CLI は小文字。デスクトップアプリの
+/// `Claude`・`Codex` とその子プロセスを外すため）、marks は実体・スクリプトのパスの一部（大文字小文字を無視）
 const HARNESSES: &[Harness] = &[
     Harness {
         name: "claude",
         exe: &["claude"],
-        marks: &["/@anthropic-ai/claude-code/", "/.claude/local/", "/.local/share/claude/versions/"],
+        // デスクトップアプリ（Claude.app）が入れた Claude Code は
+        // `~/Library/Application Support/Claude/claude-code…/<版>/claude.app/Contents/MacOS/claude`
+        marks: &[
+            "/@anthropic-ai/claude-code/",
+            "/.claude/local/",
+            "/.local/share/claude/versions/",
+            "/application support/claude/claude-code",
+        ],
     },
     Harness { name: "codex", exe: &["codex"], marks: &["/@openai/codex/", "/.codex/bin/"] },
     Harness { name: "grok", exe: &["grok"], marks: &["/@xai-official/grok", "/.grok/bin/"] },
@@ -53,18 +61,13 @@ pub const DEST_LISTS: &[(&str, &str)] = &[
     ("update", "agent_update"),
 ];
 
-fn base(p: &str) -> String {
-    p.rsplit('/').next().unwrap_or(p).to_ascii_lowercase()
-}
-
 /// 1 つのプロセス（名前・実体・スクリプト）がどのハーネスか
 fn match_one(name: &str, exe: &str, script: &str) -> Option<&'static str> {
-    let name = name.to_ascii_lowercase();
     let exe_l = exe.to_ascii_lowercase();
     let script_l = script.to_ascii_lowercase();
-    let exe_b = base(&exe_l);
+    let exe_b = exe.rsplit('/').next().unwrap_or(exe);
     for h in HARNESSES {
-        if h.exe.iter().any(|x| *x == name || *x == exe_b) {
+        if h.exe.iter().any(|x| *x == name || (!exe.is_empty() && *x == exe_b)) {
             return Some(h.name);
         }
         if h.marks.iter().any(|m| exe_l.contains(m) || script_l.contains(m)) {
@@ -74,13 +77,11 @@ fn match_one(name: &str, exe: &str, script: &str) -> Option<&'static str> {
     None
 }
 
-/// イベントのプロセスから、ハーネスと「自分か、親か」を決める。デスクトップアプリ（`.app/Contents/`）は対象外
+/// イベントのプロセスから、ハーネスと「自分か、親か」を決める。デスクトップアプリ本体（Claude.app の `Claude`・
+/// `Claude Helper` 等）は名前が違うので当たらない
 pub fn identify(ev: &Value) -> Option<(&'static str, &'static str)> {
     let g = |p: &str| get_path(ev, p).and_then(|v| v.as_str()).unwrap_or("");
     let exe = g("process.executable");
-    if exe.contains(".app/Contents/") {
-        return None;
-    }
     // node 等で動くものは script（無ければ最初の引数）にパスがある
     let mut script = g("process.script").to_string();
     if script.is_empty() {
@@ -100,9 +101,13 @@ pub fn identify(ev: &Value) -> Option<(&'static str, &'static str)> {
     None
 }
 
-/// 宛先の名前が lists の 1 行に当たるか。`*` を含む行は名前全体との glob、それ以外は同じ名前かその下の名前
+/// 宛先の名前が lists の 1 行に当たるか。`=` で始まる行はその名前だけ、`*` を含む行は名前全体との glob、
+/// それ以外は同じ名前かその下の名前
 pub fn host_matches(host: &str, entry: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if let Some(e) = entry.strip_prefix('=') {
+        return host == e.to_ascii_lowercase();
+    }
     let entry = entry.trim_start_matches('.').to_ascii_lowercase();
     if entry.contains('*') {
         return glob(&host, &entry);
@@ -185,10 +190,23 @@ mod tests {
             c(json!({"process": {"name": "curl", "parent_chain": ["zsh", "claude", "zsh"]}})),
             Some(("claude", "parent"))
         );
-        // デスクトップアプリは対象外
+        // デスクトップアプリ本体とその子プロセスは対象外（名前が大文字）
         assert_eq!(
-            c(json!({"process": {"name": "claude", "executable": "/Applications/Claude.app/Contents/MacOS/Claude"}})),
+            c(json!({"process": {"name": "Claude", "executable": "/Applications/Claude.app/Contents/MacOS/Claude"}})),
             None
+        );
+        assert_eq!(
+            c(
+                json!({"process": {"name": "Claude Helper", "executable": "/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper", "parent_chain": ["Claude", "launchd"]}})
+            ),
+            None
+        );
+        // デスクトップアプリが入れた Claude Code（実測 2026-12-31）
+        assert_eq!(
+            c(
+                json!({"process": {"name": "claude", "executable": "/Users/a/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude", "parent_chain": ["disclaimer", "Claude", "launchd"]}})
+            ),
+            Some(("claude", "self"))
         );
         assert_eq!(c(json!({"process": {"name": "node", "script": "/srv/app/index.js"}})), None);
         // 名前の一部だけの一致はしない
@@ -204,6 +222,8 @@ mod tests {
         assert!(!host_matches("bedrock-runtime.us-east-1.amazonaws.com", "*.s3.*.amazonaws.com"));
         assert!(host_matches("o123.ingest.sentry.io", ".sentry.io"));
         assert!(host_matches("API.Anthropic.com.", "api.anthropic.com"));
+        assert!(host_matches("grok.com", "=grok.com"));
+        assert!(!host_matches("cli-chat-proxy.grok.com", "=grok.com"));
     }
 
     #[test]
