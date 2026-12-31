@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/kanmon-core", "crates/kanmon-net", "crates/kanmond", "crates/kanmonctl", "crates/kanmon-guard"]
 
 [workspace.package]
-version = "0.5.21"
+version = "0.5.22"
 edition = "2021"
 license = "Apache-2.0"
 rust-version = "1.88"

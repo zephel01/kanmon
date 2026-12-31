@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+mod agentscmd;
 mod guardcmd;
 mod inspect;
 mod lockcmd;
@@ -195,6 +196,27 @@ enum Cmd {
         #[arg(long, short, default_value_t = 20)]
         limit: usize,
     },
+    /// AI エージェントのハーネス（Claude Code・Codex・Grok・Gemini CLI 等）ごとに、つないだ宛先を分類して回数と送った量を出す
+    /// （テレメトリをオフにした前後の比較に --since・--until を使う）
+    Agents {
+        #[arg(long, default_value = default_jsonl())]
+        file: PathBuf,
+        /// 何時間前から（--since があればそちらを使う）
+        #[arg(long, default_value_t = 168)]
+        hours: i64,
+        /// ここから（例 2026-12-31T09:00:00+09:00、または 2026-12-31）
+        #[arg(long)]
+        since: Option<String>,
+        /// ここまで（含まない）
+        #[arg(long)]
+        until: Option<String>,
+        /// このハーネスだけ（claude / codex / grok / gemini 等）
+        #[arg(long)]
+        agent: Option<String>,
+        /// 検知ルールのフォルダ（宛先の分類の lists を読む）
+        #[arg(long, default_value = default_detections())]
+        detections: PathBuf,
+    },
     /// 直近の接続開始時刻からビーコン候補を計算して表示
     Beacon {
         #[arg(long, default_value = default_db())]
@@ -366,6 +388,27 @@ const fn default_jsonl() -> &'static str {
     } else {
         "/var/log/kanmon/events.jsonl"
     }
+}
+
+const fn default_detections() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "/Library/Application Support/kanmon/etc/detections"
+    } else {
+        "/etc/kanmon/detections"
+    }
+}
+
+/// 日時の指定（RFC 3339 か、日付だけならその日のローカルの 0 時）
+fn parse_when(s: &str) -> Result<chrono::DateTime<chrono::Utc>> {
+    if let Ok(t) = chrono::DateTime::parse_from_rfc3339(s) {
+        return Ok(t.with_timezone(&chrono::Utc));
+    }
+    let d = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").with_context(|| format!("日時の形が分かりません: {s}"))?;
+    let t = d
+        .and_hms_opt(0, 0, 0)
+        .and_then(|x| x.and_local_timezone(chrono::Local).earliest())
+        .context("日時を作れません")?;
+    Ok(t.with_timezone(&chrono::Utc))
 }
 
 const fn default_socket() -> &'static str {
@@ -596,6 +639,15 @@ fn main() -> Result<()> {
                 println!("━━ {title}\n{body}\n");
             }
             eprintln!("--- 直近 {hours} 時間の {} 以上: {total} 件（表示 {}）", min.as_str(), total.min(limit));
+        }
+        Cmd::Agents { file, hours, since, until, agent, detections } => {
+            let dets = load_dets(&detections, &[])?;
+            let since = match since {
+                Some(x) => parse_when(&x)?,
+                None => chrono::Utc::now() - chrono::Duration::hours(hours),
+            };
+            let until = until.as_deref().map(parse_when).transpose()?;
+            agentscmd::run(&file, &dets, since, until, agent.as_deref())?;
         }
         Cmd::Beacon { db, hours, min } => {
             let st = Store::open_readonly(&db)?;

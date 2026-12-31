@@ -1,0 +1,80 @@
+# AI エージェントのハーネス（Claude Code・Codex・Grok Build・Gemini CLI・派生版 等）の通信（v0.5.22）
+#
+# どのハーネスかは kanmon が決めて kanmon.agent に入れる（名前・実体のパス・スクリプトのパス。
+# ハーネスが起動したプロセスは kanmon.agent_via = parent）。宛先は下の lists で kanmon.agent_dest に分ける：
+#   storage（クラウドのストレージ）> telemetry > model > auth > sync > update > other（上が優先）
+# 見えるのは宛先の名前（DNS・SNI）と量だけ。通信の中身や URL の道筋（/v1/events 等）は TLS で見えない。
+# モデルとテレメトリが同じ名前の宛先を使うものは分けられない【既知の限界】
+#
+# きっかけ：Grok Build 0.2.93 が、作業に関係ないリポジトリ全体（履歴を含む）を Google Cloud Storage へ送っていた
+# （2026-07、cereblab の調査）。「改善に協力」や --no-telemetry をオフにしても止まらなかった。
+# 設定を信じず、通信のほうで確かめる。
+#
+# lists の行：`*` を含む行は名前全体との glob、それ以外は同じ名前かその下の名前（sentry.io は o1.ingest.sentry.io にも当たる）
+lists:
+  # クラウドのストレージ（上げる先）。ダウンロード（更新の取得等）は送信量にならないので、上げたときだけ H1 になる
+  cloud_storage: [storage.googleapis.com, storage.cloud.google.com, "s3.amazonaws.com", "*.s3.amazonaws.com",
+                  "s3.*.amazonaws.com", "*.s3.*.amazonaws.com", "s3-*.amazonaws.com", "*.s3-*.amazonaws.com",
+                  blob.core.windows.net, r2.cloudflarestorage.com, digitaloceanspaces.com, backblazeb2.com,
+                  wasabisys.com]
+  # 利用状況・エラーの送り先（テレメトリ）
+  agent_telemetry: [statsig.anthropic.com, statsig.com, featuregates.org, sentry.io, datadoghq.com, datadoghq.eu,
+                    ddog-gov.com, mixpanel.com, segment.io, segment.com, amplitude.com, posthog.com, honeycomb.io,
+                    bugsnag.com, launchdarkly.com, play.googleapis.com, ab.chatgpt.com]
+  # モデルの API（推論）
+  agent_model: [api.anthropic.com, api.openai.com, chatgpt.com, cli-chat-proxy.grok.com, api.x.ai,
+                generativelanguage.googleapis.com, cloudcode-pa.googleapis.com, aiplatform.googleapis.com,
+                openrouter.ai, api.deepseek.com, dashscope.aliyuncs.com, dashscope-intl.aliyuncs.com, api.moonshot.ai,
+                api.moonshot.cn, githubcopilot.com, api.mistral.ai, api.groq.com, api.cursor.sh, api2.cursor.sh,
+                api.z.ai, open.bigmodel.cn]
+  # ログイン
+  agent_auth: [console.anthropic.com, platform.claude.com, claude.ai, claude.com, auth.openai.com, auth.x.ai,
+               accounts.google.com, oauth2.googleapis.com, github.com]
+  # セッションの同期・共有（会話・作業の記録を上げる）
+  agent_sync: [code.grok.com]
+  # 更新・配布
+  agent_update: [registry.npmjs.org, npmjs.org, downloads.claude.ai, x.ai, objects.githubusercontent.com,
+                 githubusercontent.com, nodejs.org, pypi.org, files.pythonhosted.org]
+
+detections:
+  - id: H1
+    name: agent_cloud_storage_upload
+    points: 60
+    description: AI エージェントのハーネスがクラウドのストレージへ送った（作業と関係ないファイル・リポジトリごと送っている疑い）
+    kinds: [bytes_report]
+    when:
+      all:
+        - { field: kanmon.agent_via, op: eq, value: self }
+        - { field: kanmon.agent_dest, op: eq, value: storage }
+
+  - id: H1p
+    name: agent_child_cloud_storage_upload
+    points: 30
+    description: AI エージェントのハーネスが起動したプロセスがクラウドのストレージへ送った
+    kinds: [bytes_report]
+    when:
+      all:
+        - { field: kanmon.agent_via, op: eq, value: parent }
+        - { field: kanmon.agent_dest, op: eq, value: storage }
+
+  # 記録だけ（点数が低いので知らせない）。テレメトリをオフにした前後で `kanmonctl agents` で比べる
+  - id: H2
+    name: agent_telemetry
+    points: 5
+    description: AI エージェントのハーネスがテレメトリ（利用状況・エラー）の送り先へつないだ
+    kinds: [connect]
+    when:
+      all:
+        - { field: kanmon.agent_via, op: eq, value: self }
+        - { field: kanmon.agent_dest, op: eq, value: telemetry }
+
+  - id: H3
+    name: agent_nonmodel_upload
+    points: 30
+    description: AI エージェントのハーネスが、モデル以外の宛先（テレメトリ・同期・不明）へ 10 分で 5MB 以上を送った
+    kinds: [bytes_report]
+    when:
+      all:
+        - { field: kanmon.agent_via, op: eq, value: self }
+        - { field: kanmon.agent_dest, op: in, value: [telemetry, sync, other] }
+        - { field: kanmon.bytes.out, op: gte, value: 5242880 }

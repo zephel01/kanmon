@@ -89,6 +89,9 @@ detections:
 | `kanmon.names_active` | DNS・SNI の観測が動いていて、起動から 5 分たっている。偽のときは「名前が無い」を判断に使わない |
 | `kanmon.profile.volume_ratio` / `volume_max` | いつもの形（送信量、`bytes_report`）：今回 ÷ これまでの最大、これまでの最大（バイト） |
 | `kanmon.dga_score` | 自動生成ドメインらしさ（0〜1、ドメインがあるときだけ） |
+| `kanmon.agent` | AI エージェントのハーネス（claude・codex・grok・gemini・opencode・ccr 等）。名前・実体のパス・スクリプトのパス（node 等で動くもの）から決める。デスクトップアプリ（`.app/Contents/`）は対象外（v0.5.22） |
+| `kanmon.agent_via` | `self`（ハーネス自身）/ `parent`（ハーネスが起動したプロセス。親の列にハーネスがいる）（v0.5.22） |
+| `kanmon.agent_dest` | 宛先の分類：`storage` / `telemetry` / `model` / `auth` / `sync` / `update` / `other`。`42-agent.yaml` の lists で決める（宛先の名前があるときだけ。v0.5.22） |
 | `kanmon.beacon.score` / `n` / `median_interval_s` / `mad_s` | ビーコン（`beacon_report` のみ） |
 | `kanmon.bytes.out` / `window_s` | 1 つの宛先へ窓（既定 10 分）の間に送ったバイト数（`bytes_report` のみ） |
 | `kanmon.persist.kind` / `change` / `detail` / `risky` | 居座りの種類（claude_hook / vscode_folderopen / pth_exec / workflow / git_hook / autostart / rc_pipe / pkg_registry（v0.5.10。`registry=…`・`index-url=…` の行だけを読む））、added / changed / removed、中身の要約、怪しい特徴（network / pipe_shell / inline_code / base64 / tmp_path。workflow は secrets_dump / secrets_send / oidc_token）（`persistence` のみ） |
@@ -148,9 +151,18 @@ detections:
 | D8 | Telegram 以外のプロセスが Telegram のサーバーへ通信（盗んだ情報の送り先） | +40 |
 | D9 | ブラウザ以外が、ペーストサイト・Webhook 受け口など盗んだ情報の置き場に使われやすいサービスへ通信 | +30 |
 | D10 | パッケージ導入処理の配下から GitHub の書き込み口（API・Gist）へ通信 | +20 |
-| D11 | AI コーディング CLI（claude・codex・grok 等）が公式以外の宛先へ通信 | +30 |
+| D11 | AI コーディング CLI（claude・codex・grok 等。node で動くものは `kanmon.agent` で見る）が公式以外の宛先へ通信 | +30 |
 | D9s | D9 に重ねる：送ったのがスクリプト（Python・node 等）かパッケージ導入処理の配下 | +30 |
 | D12 / D12s | ブラウザ・ウォレット以外がブロックチェーンの公開 RPC（Ethereum・ICP 等。C2 の連絡先の置き場に使われる）へ通信 / それがスクリプトかパッケージ導入処理の配下 | +30 / +30 |
+
+### AI エージェントのハーネス（`42-agent.yaml`、v0.5.22）
+Claude Code・Codex・Grok Build・Gemini CLI・派生版（opencode・ccr 等）の通信を、宛先の分類（`kanmon.agent_dest`）で見る。見えるのは宛先の名前（DNS・SNI）と量だけで、通信の中身や URL の道筋は見えない。詳しくは [agents.md](agents.md)。
+
+| ID | 内容 | 点 |
+|---|---|---|
+| H1 / H1p | ハーネス / ハーネスが起動したプロセスが、クラウドのストレージ（storage.googleapis.com・S3・Azure Blob・R2 等）へ送った（送信量の報告。ダウンロードは当たらない） | +60 / +30 |
+| H2 | ハーネスがテレメトリの送り先（statsig・sentry・datadoghq 等）へつないだ（記録だけ。知らせない） | +5 |
+| H3 | ハーネスが、モデル以外の宛先（テレメトリ・同期・分類にない宛先）へ 10 分で 5MB 以上を送った | +30 |
 
 ### DNS の改ざん検知（`25-dns.yaml`）
 イベントの `network.kind` は `dns_integrity`。hosts と DNS サーバー設定は読むだけで、書き換えません。
@@ -170,7 +182,7 @@ detections:
 | ID | 内容 | 点 |
 |---|---|---|
 | V1 | 10 分で 100MB 以上を 1 つの宛先へ | +20 |
-| V2 | AI コーディング CLI が 50MB 以上 | +40 |
+| V2 | AI コーディング CLI（`kanmon.agent` を含む）が 50MB 以上 | +40 |
 | V3 | パッケージ導入処理の配下から 1MB 以上 | +50 |
 | V4 | 秘密情報・リポジトリの中身（`.env`・`~/.ssh`・`.git/objects` 等）を開いたまま 1MB 以上。Cookies・Login Data は、アプリが自分のものを開いているだけなら当てない | +50 |
 | V5 | 開いているファイルの合計の 3 倍以上を送った（100MB 以上） | +15 |
