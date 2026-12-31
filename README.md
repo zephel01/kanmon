@@ -173,7 +173,7 @@ detections:
         - { field: process.parent_chain, op: in, value: [npm, pip, pip3, uv, cargo] }
         - { field: process.name, op: in, value: [sh, bash, curl, wget] }
 ```
-同梱ルールは 132 件です。一般的な手口（S1〜S18）、開発者を狙う手口（D1〜D12：遠隔操作ソフト、トンネル、開発サーバーの公開、パッケージ導入時の通信、持ち出し先のサービス、AI CLI の非公式な宛先、ブロックチェーンの RPC など）、DNS の改ざん（N1〜N6：hosts の書き換え、DNS サーバーの変更、DoH での照合など）、送信量（V1〜V9）、居座り（P1〜P7・PW）、仕込みと送信の結び付け（C1・C2）、いつもの形との違い（A1〜A5）、宛先の回線の種類（R1・R2）、パッケージの更新の検査（I1〜I26・IC1〜IC6）、kanmon guard（G1〜G6・G1r・G1t・G1u・G3n）、モデルの検査（M1〜M5）、ロックファイルの照合（L1〜L4）を含みます。書き方と、ルールから参照できるフィールドは [docs/detections.md](docs/detections.md) にあります。
+同梱ルールは 136 件です。一般的な手口（S1〜S18）、開発者を狙う手口（D1〜D12：遠隔操作ソフト、トンネル、開発サーバーの公開、パッケージ導入時の通信、持ち出し先のサービス、AI CLI の非公式な宛先、ブロックチェーンの RPC など）、DNS の改ざん（N1〜N6：hosts の書き換え、DNS サーバーの変更、DoH での照合など）、送信量（V1〜V9）、居座り（P1〜P7・PW）、仕込みと送信の結び付け（C1・C2）、いつもの形との違い（A1〜A5）、宛先の回線の種類（R1・R2）、パッケージの更新の検査（I1〜I26・IC1〜IC6）、kanmon guard（G1〜G6・G1r・G1t・G1u・G3n）、AI エージェントのハーネス（H1〜H3）、モデルの検査（M1〜M5）、ロックファイルの照合（L1〜L4）を含みます。書き方と、ルールから参照できるフィールドは [docs/detections.md](docs/detections.md) にあります。
 
 ## Python の起動の仕掛け（.pth）を確かめる
 2026 年 11 月の agent-framework（PyPI）のように、`.pth` に 1 行足すだけで Python の起動のたびにコードが動きます。手元の `.pth` は次で一覧にできます（読むだけ）。
@@ -204,6 +204,14 @@ sudo kanmonctl guard pause 15m   # 急ぐときの一時的な素通し（最長
 kanmonctl guard remove           # 前の値に戻す
 ```
 guard はパッケージ情報から止める版を消し、`latest` を残った版に付け替えます。ロックファイルで版が固定されていても、tarball・配布ファイルを渡す前にもう一度判定し、レジストリの記録したハッシュと照合します。ロックファイルの取得先は `registry.npmjs.org` のまま残ります。止めたもの（G3・G3m。レジストリに届かずに止めたものは軽い G3n）、悪性の版を外したもの（G5）、素通し（G4）は通知と履歴に出ます。kanmond の設定で `[guard] enabled = true` にすると、guard を通らずにレジストリへ直接つないだとき（G1）と、取得先の設定が変わったとき（G2）も知らせます。uv は `kanmonctl guard setup --uv` で対象にできます（v0.5.15、試験的。uv の proxy-index を使い、uv.lock には元の URL が残ります。uv 0.14 で確認）。pnpm は `~/.npmrc` で、yarn 2 以降は `kanmonctl guard setup --yarn` で tarball まで guard を通ります。bun と yarn 1 はパッケージ情報だけが guard を通ります（v0.5.18）。bundler と gem は `kanmonctl guard setup --bundler` で対象にできます（v0.5.19。Gemfile.lock には rubygems.org が残ります）。GitHub Actions のジョブでも、`uses: zephel01/kanmon/action/guard@<SHA>` を入れる手順の前に置くと同じように止め、止めたものをジョブの Summary に出します（v0.5.20、Linux のランナー）。詳しくは [docs/guard.md](docs/guard.md)。
+
+## AI エージェント（Claude Code・Codex・Grok 等）の通信を見る
+Claude Code・Codex・Grok Build・Gemini CLI と派生版（opencode・claude-code-router 等）が、どこへつなぎ、どれだけ送ったかを、宛先の分類（モデル・ログイン・更新・テレメトリ・同期・ストレージ）ごとに見ます（v0.5.22）。クラウドのストレージへ送ったら知らせ（H1）、モデル以外へ 10 分で 5MB 以上送ったら知らせます（H3）。テレメトリへの接続は記録だけです（H2）。
+```bash
+sudo kanmonctl agents                                       # 直近 7 日、ハーネスごと・分類ごと
+sudo kanmonctl agents --since 2026-12-31T16:00:00+09:00     # テレメトリをオフにした後と比べる
+```
+見えるのは宛先の名前と量だけで、通信の中身や URL の道筋は見えません。詳しくは [docs/agents.md](docs/agents.md)。
 
 ## ローカル LLM のモデルを調べる
 ```bash
@@ -260,6 +268,7 @@ sudo kanmonctl export --hours 24 > shared.jsonl  # 伏せたログ。--domains m
 | [docs/try.md](docs/try.md) | 試してから入れる（`kanmonctl try`）の使い方・仕組み・判定・限界 |
 | [docs/lockfile.md](docs/lockfile.md) | ロックファイルの照合（`kanmonctl lock`・kanmond の見張り）の使い方・仕組み・対象 |
 | [docs/guard.md](docs/guard.md) | kanmon guard（npm・pip・uv を入れる前に止める）の使い方・仕組み・対象外 |
+| [docs/agents.md](docs/agents.md) | AI エージェントのハーネスの通信（`kanmonctl agents`・H1〜H3）、宛先の分類、設定でできること |
 | [docs/mal-data.md](docs/mal-data.md) | 既知の悪性パッケージの一覧の作り方・配り方・署名の鍵 |
 | [docs/design-v1.md](docs/design-v1.md) | 設計書（脅威モデル・アーキテクチャ・ロードマップ） |
 | [CHANGELOG.md](CHANGELOG.md) | 変更履歴 |
@@ -283,6 +292,8 @@ sudo kanmonctl export --hours 24 > shared.jsonl  # 伏せたログ。--domains m
 - [x] pnpm・yarn 2 以降の tarball も guard を通す（v0.5.18。`guard setup --yarn`）
 - [x] RubyGems・bundler の guard（v0.5.19。`guard setup --bundler`）
 - [x] CI（GitHub Actions）の guard（v0.5.20。`action/guard`・`action/guard-report`）
+- [x] AI エージェントのハーネスの通信を宛先の分類ごとに見る（v0.5.22。`kanmonctl agents`・H1〜H3）
+- [ ] AI エージェントのハーネスの設定の確認（テレメトリ・秘密のファイルの読み取り禁止・ホームでの起動）
 - [ ] AI エージェントのスキル・MCP サーバー：一覧の作成、更新ごとの検査（agent-files-audit を呼ぶ）、MCP サーバーの通信と子プロセスの検知
 - [ ] エディタの拡張機能（VS Code・Cursor・Open VSX）：入っている拡張と公開の削除・悪性の一覧の照合
 - [ ] Web サーバー向けのルール（PHP・WordPress）：Web サーバーのプロセスからのシェルの起動・見慣れない宛先・公開フォルダへの新しい .php

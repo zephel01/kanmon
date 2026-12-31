@@ -32,7 +32,9 @@ detections:
     kinds: [bytes_report]
     when:
       all:
-        - { field: process.name, op: in, value: "@ai_clis", ci: true }
+        - any:
+            - { field: process.name, op: in, value: "@ai_clis", ci: true }
+            - { field: kanmon.agent_via, op: eq, value: self }
         - { field: kanmon.bytes.out, op: gte, value: 52428800 }
 
   - id: V3

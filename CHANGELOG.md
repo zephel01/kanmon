@@ -6,6 +6,16 @@
 
 ## [Unreleased]
 
+## [0.5.22] - 2026-12-31
+### 追加
+- AI エージェントのハーネス（Claude Code・Codex・Grok Build・Gemini CLI・派生版）の通信を見る（[docs/agents.md](docs/agents.md)）
+  - イベントに `kanmon.agent`（どのハーネスか。node 等で動くものはスクリプトのパスで見分ける）・`kanmon.agent_via`（自身か、ハーネスが起動したプロセスか）・`kanmon.agent_dest`（宛先の分類：storage / telemetry / model / auth / sync / update / other）を追加
+  - 新しい検知ルール（`42-agent.yaml`）：H1・H1p（クラウドのストレージへ送った、+60 / +30）、H2（テレメトリへつないだ、+5。記録だけ）、H3（モデル以外へ 10 分で 5MB 以上、+30）。同梱ルールは 136 件
+  - 分類の lists は `=名前`（その名前だけ）・`*`（glob）・それ以外（その名前と下の名前）で書く。名前の分からない宛先は、提供元が公開しているアドレス範囲（`agent_model_cidrs`。Anthropic）でモデルに分ける
+  - `kanmonctl agents`：ハーネスごとに宛先を分類別に並べ、接続の回数と送った量を出す。`--since`・`--until` でテレメトリをオフにした前後を比べられる。導入前のログも数える
+### 変更
+- D11（AI CLI が公式以外の宛先へ）と V2（AI CLI が 50MB 以上）が、node で動くハーネス（Gemini CLI 等）も `kanmon.agent` で見るようにした
+
 ## [0.5.21] - 2026-12-30
 ### 変更
 - kanmon guard がレジストリに届かずに止めたもの（名前が引けない・つながらない・時間切れ・途中で切れた・上流の 5xx・429）を、理由 `unreachable` として分けた。これまでは `unverifiable` に入り、悪性や公開直後の版を止めたときと同じ G3（WARN 60 点）で知らせていた（[docs/guard.md](docs/guard.md)）
