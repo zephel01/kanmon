@@ -35,6 +35,8 @@ Claude Code・Codex・Grok Build・Gemini CLI と、その派生版（opencode�
 | update | `agent_update` | registry.npmjs.org、downloads.claude.ai |
 | other | （どれにも当たらない） | |
 
+名前の分からない宛先（DNS を見られなかった接続）は、提供元が公開しているアドレス範囲（`agent_model_cidrs`。今は Anthropic の 160.79.104.0/23・2607:6bc0::/48）に入れば model、それ以外は other になります。
+
 各ハーネスが実際につなぐ宛先は版ごとに変わります。分類の一覧は公開資料と実測から作っていて、漏れがあり得ます（要検証）。`other` に出た宛先を見て、必要なら lists に足してください。
 
 ## 検知ルール（H1〜H3）
@@ -82,6 +84,6 @@ kanmon は設定を書き換えません。オフにしたら、上の `kanmonct
 - Gemini CLI（公式の文書）：OpenTelemetry のテレメトリは既定でオフ（`telemetry.enabled`）
 
 ## 既知の限界
-- 宛先の名前が分からない接続（DNS を見られなかったもの）は分類できず `other`（IP）になります
+- 宛先の名前が分からない接続（DNS を見られなかったもの）は、`agent_model_cidrs` に入るもの以外は `other`（IP）になります
 - 送信量は 10 分ごとに 1MB 以上のものだけです。少しずつ送るものは量に出ません（接続の回数には出ます）
 - ハーネスがプロキシ（claude-code-router 等）を通すと、ハーネス自身の宛先は 127.0.0.1 になり、外への通信はプロキシ（`ccr`）のものとして見えます

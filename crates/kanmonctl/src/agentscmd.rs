@@ -7,7 +7,7 @@
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset, Local, Utc};
-use kanmon_core::agent::{dest_category, identify};
+use kanmon_core::agent::{dest_category, dest_category_ip, identify};
 use kanmon_core::detect::DetectionSet;
 use kanmon_core::event::get_path;
 use serde_json::Value;
@@ -53,7 +53,10 @@ pub fn add(t: &mut Table, v: &Value, dets: &DetectionSet, only: Option<&str>) ->
         .map(str::to_string)
         .or_else(|| get_path(v, "destination.ip").and_then(|x| x.as_str()).map(|ip| format!("{ip}（名前不明）")))
         .unwrap_or_else(|| "?".into());
-    let cat = if host.ends_with("（名前不明）") { "other" } else { dest_category(&host, dets) };
+    let cat = match host.strip_suffix("（名前不明）") {
+        Some(ip) => dest_category_ip(ip, dets),
+        None => dest_category(&host, dets),
+    };
     let ts = get_path(v, "@timestamp").and_then(|x| x.as_str()).and_then(|x| DateTime::parse_from_rfc3339(x).ok());
     let r = t.entry(agent.to_string()).or_default().entry(cat).or_default().entry(host).or_default();
     if kind == "connect" {

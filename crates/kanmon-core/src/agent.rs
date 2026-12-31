@@ -146,6 +146,22 @@ pub fn dest_category(host: &str, dets: &DetectionSet) -> &'static str {
     "other"
 }
 
+/// 名前の分からない宛先（IP だけ）の分類。モデルの API の公開されたアドレス範囲（`agent_model_cidrs`）に入れば model、
+/// それ以外は other
+pub fn dest_category_ip(ip: &str, dets: &DetectionSet) -> &'static str {
+    let Ok(a) = ip.parse::<std::net::IpAddr>() else { return "other" };
+    let hit = dets.list("agent_model_cidrs").iter().any(|c| {
+        c.parse::<ipnet::IpNet>()
+            .or_else(|_| c.parse::<std::net::IpAddr>().map(ipnet::IpNet::from))
+            .is_ok_and(|n| n.contains(&a))
+    });
+    if hit {
+        "model"
+    } else {
+        "other"
+    }
+}
+
 /// `kanmon.agent`・`kanmon.agent_via`・`kanmon.agent_dest` を入れる（scoring::apply から呼ぶ）
 pub fn derive_agent_facts(ev: &mut Value, dets: &DetectionSet) {
     let Some((name, via)) = identify(ev) else { return };
@@ -153,6 +169,8 @@ pub fn derive_agent_facts(ev: &mut Value, dets: &DetectionSet) {
     set_path(ev, "kanmon.agent_via", Value::from(via));
     if let Some(host) = get_path(ev, "destination.domain").and_then(|v| v.as_str()).map(str::to_string) {
         set_path(ev, "kanmon.agent_dest", Value::from(dest_category(&host, dets)));
+    } else if let Some(ip) = get_path(ev, "destination.ip").and_then(|v| v.as_str()).map(str::to_string) {
+        set_path(ev, "kanmon.agent_dest", Value::from(dest_category_ip(&ip, dets)));
     }
 }
 
@@ -244,5 +262,17 @@ mod tests {
         assert_eq!(ev["kanmon"]["agent"], "claude");
         assert_eq!(ev["kanmon"]["agent_via"], "self");
         assert_eq!(ev["kanmon"]["agent_dest"], "telemetry");
+        // 名前の分からない宛先は、公開されたアドレス範囲で分ける
+        let dets2 = DetectionSet::from_yaml(
+            "lists:\n  agent_model_cidrs: [160.79.104.0/23, \"2607:6bc0::/48\"]\ndetections: []\n",
+        )
+        .unwrap();
+        assert_eq!(dest_category_ip("2607:6bc0::10", &dets2), "model");
+        assert_eq!(dest_category_ip("160.79.105.1", &dets2), "model");
+        assert_eq!(dest_category_ip("203.0.113.1", &dets2), "other");
+        assert_eq!(dest_category_ip("not-an-ip", &dets2), "other");
+        let mut ev = json!({"process": {"name": "claude"}, "destination": {"ip": "2607:6bc0::10"}});
+        derive_agent_facts(&mut ev, &dets2);
+        assert_eq!(ev["kanmon"]["agent_dest"], "model");
     }
 }

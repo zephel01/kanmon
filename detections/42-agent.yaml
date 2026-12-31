@@ -31,6 +31,9 @@ lists:
                 openrouter.ai, api.deepseek.com, dashscope.aliyuncs.com, dashscope-intl.aliyuncs.com, api.moonshot.ai,
                 api.moonshot.cn, githubcopilot.com, api.mistral.ai, api.groq.com, api.cursor.sh, api2.cursor.sh,
                 api.z.ai, open.bigmodel.cn]
+  # 名前の分からない宛先（DNS を見られなかった接続）をモデルとみなすアドレス範囲。提供元が公開しているものだけ
+  # （Anthropic：https://docs.anthropic.com/en/api/ip-addresses）
+  agent_model_cidrs: [160.79.104.0/23, "2607:6bc0::/48"]
   # ログイン
   agent_auth: [console.anthropic.com, platform.claude.com, claude.ai, claude.com, auth.openai.com, auth.x.ai,
                accounts.google.com, oauth2.googleapis.com, github.com]
