@@ -17,6 +17,7 @@ mod agentscmd;
 mod guardcmd;
 mod inspect;
 mod lockcmd;
+mod logscmd;
 mod malcmd;
 mod modelcmd;
 mod trycmd;
@@ -88,6 +89,35 @@ enum LockCmd {
     List {
         #[arg(long, default_value = default_jsonl())]
         file: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum LogsCmd {
+    /// 今の設定（残す日数・切り替え方・SQLite の保存日数）と、実際に残っているファイル・ディスクの使用量を出す
+    Status {
+        #[arg(long, default_value = logscmd::default_config())]
+        config: PathBuf,
+    },
+    /// ログを残す日数を変える（設定ファイルの該当の値だけを書き換え、元を .bak-日時 に残し、kanmond を再起動する）
+    Keep {
+        #[arg(long, default_value = logscmd::default_config())]
+        config: PathBuf,
+        /// events.jsonl を残す日数（1〜3650）
+        #[arg(long)]
+        events: Option<u32>,
+        /// 動作ログ（kanmond.log）を残す日数（1〜3650）
+        #[arg(long)]
+        log: Option<u32>,
+        /// SQLite（kanmon.db）の保存日数（1〜3650）
+        #[arg(long)]
+        db: Option<u32>,
+        /// events.jsonl をサイズごとから日付ごとの切り替えにする（v0.5.5 までに入れた環境向け）
+        #[arg(long)]
+        daily: bool,
+        /// kanmond を再起動しない
+        #[arg(long)]
+        no_restart: bool,
     },
 }
 
@@ -329,6 +359,11 @@ enum Cmd {
     Guard {
         #[command(subcommand)]
         cmd: GuardCmd,
+    },
+    /// ログを残す期間を見る・変える（events.jsonl・動作ログ・SQLite）
+    Logs {
+        #[command(subcommand)]
+        cmd: LogsCmd,
     },
     /// 脅威の履歴とプロセスのつながりをブラウザで見る（127.0.0.1 だけで待ち受ける。読み取り専用）
     Web {
@@ -779,6 +814,12 @@ fn main() -> Result<()> {
                 }
             }
         }
+        Cmd::Logs { cmd } => match cmd {
+            LogsCmd::Status { config } => print!("{}", logscmd::status(&config)?),
+            LogsCmd::Keep { config, events, log, db, daily, no_restart } => {
+                logscmd::keep(&config, logscmd::Change { events, log, db, daily }, no_restart)?;
+            }
+        },
         Cmd::Guard { cmd } => {
             let code = match cmd {
                 GuardCmd::Setup { port, npm_only, pip_only, uv, yarn, bundler, dry_run } => {

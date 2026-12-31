@@ -6,6 +6,13 @@
 
 ## [Unreleased]
 
+## [0.5.23] - 2026-12-31
+### 追加
+- `kanmonctl logs`：ログを残す期間を見る・変える（[docs/configuration.md](docs/configuration.md)）
+  - `sudo kanmonctl logs status`：設定（events.jsonl・動作ログの残す日数、切り替え方、SQLite の保存日数）と、実際に残っているファイル（いちばん古い日付・本数・合計）、1 日あたりの量と残す日数での見積もり
+  - `sudo kanmonctl logs keep --events 30 [--log 30] [--db 120]`：設定ファイルの該当の値だけを書き換える（コメント・ほかの行は残す）。元を `kanmon.toml.bak-日時` に残し、kanmond を再起動する（`--no-restart` で再起動しない）。1〜3650 日。短くした分は次の切り替えで消える
+  - `rotate = "size"`（v0.5.5 までの既定）の環境は、`--daily` を付けたときだけ日付ごとの切り替えにする
+
 ## [0.5.22] - 2026-12-31
 ### 追加
 - AI エージェントのハーネス（Claude Code・Codex・Grok Build・Gemini CLI・派生版）の通信を見る（[docs/agents.md](docs/agents.md)）
