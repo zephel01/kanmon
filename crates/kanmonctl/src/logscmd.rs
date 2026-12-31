@@ -199,7 +199,16 @@ pub fn apply(text: &str, c: Change) -> Result<(String, Vec<String>)> {
             shorter(before.retention_days, d)
         ));
     }
-    Ok((doc.to_string(), notes))
+    // 表を新しく作ったとき、末尾に空行が増えることがあるので 1 つの改行にそろえる
+    let mut out = doc.to_string();
+    let had_newline = text.ends_with('\n');
+    while out.ends_with("\n\n") {
+        out.pop();
+    }
+    if had_newline && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    Ok((out, notes))
 }
 
 /// 日付の付いたファイルを日ごとにまとめる（日付 → (本数, バイト)）
@@ -379,6 +388,16 @@ mod tests {
         let st = read_settings(&d);
         assert_eq!((st.jsonl_keep_days, st.log_keep_days, st.retention_days), (30, 7, 90));
         assert!(s.starts_with("mode = \"observe\""));
+    }
+
+    #[test]
+    fn no_extra_blank_line_when_adding_a_table() {
+        // [log] の無い設定（Mac の実測：[jsonl] の後に [notify] 等が続く）
+        let cfg = "retention_days = 90\n\n[jsonl]\nmax_mb = 50\nkeep = 5\n\n[notify]\nlocal = true\n";
+        let (s, _) = apply(cfg, Change { events: Some(30), log: Some(30), ..Default::default() }).unwrap();
+        assert!(s.ends_with("\n") && !s.ends_with("\n\n"), "{s:?}");
+        let d: DocumentMut = s.parse().unwrap();
+        assert_eq!((read_settings(&d).jsonl_keep_days, read_settings(&d).log_keep_days), (30, 30));
     }
 
     #[test]
