@@ -13,6 +13,7 @@
   - 新しい検知ルール K1（+30）：宛先の名前が、別の組織の追跡・不正検知・解析のサービスへ CNAME で向いている。一覧（`43-cname.yaml` の `cname_trackers`）は AdGuard の cname-trackers（MIT）の向き先と、Sift・LexisNexis ThreatMetrix。同梱ルールは 137 件
   - きっかけ：Claude の Web・Desktop が自社の `s-cdn.anthropic.com`（CNAME で Sift の `b-0.hexagon-cdn.com`）から不正検知の仕組みを読み込んでいた件。名前だけを見ると Anthropic 自身の通信に見える
 - `kanmonctl agents --apps`：AI のデスクトップアプリ（Claude・ChatGPT・Codex・Cursor 等）の本体の通信も数える。宛先に CNAME の向き先を並べる
+- 宛先の分類：`claude.ai`・`claude.com`・`github.com` はその名前だけをログインにした（`downloads.claude.ai` は更新、`api.github.com` は分類にない宛先）。テレメトリに `decibelinsight.net`（画面の操作の記録）と `conversionsapigateway.com`（Meta の広告の計測）を足した（Mac の実測）
 ### 直した
 - docs/agents.md と 42-agent.yaml の Grok Build の件の説明から、確かめられない記述（`--no-telemetry` でも止まらなかった）を外した。確かめられるのは「Improve the model」をオフにしても止まらなかったことまで
 
