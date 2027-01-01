@@ -89,6 +89,8 @@ detections:
 | `kanmon.names_active` | DNS・SNI の観測が動いていて、起動から 5 分たっている。偽のときは「名前が無い」を判断に使わない |
 | `kanmon.profile.volume_ratio` / `volume_max` | いつもの形（送信量、`bytes_report`）：今回 ÷ これまでの最大、これまでの最大（バイト） |
 | `kanmon.dga_score` | 自動生成ドメインらしさ（0〜1、ドメインがあるときだけ） |
+| `destination.cname` | DNS 応答で見た CNAME の並び（宛先の名前から順に。平文の DNS を見られたときだけ。v0.5.24） |
+| `kanmon.cname_target` / `kanmon.cname_offsite` / `kanmon.cname_tracker` | CNAME の実際の向き先 / 向き先の登録ドメインが宛先の名前と違う / 向き先が `43-cname.yaml` の `cname_trackers` に当たる（当たった行）（v0.5.24） |
 | `kanmon.agent` | AI エージェントのハーネス（claude・codex・grok・gemini・opencode・ccr 等）。名前・実体のパス・スクリプトのパス（node 等で動くもの）から決める。名前は大文字小文字まで比べ、デスクトップアプリ本体（`Claude` 等）は対象外（v0.5.22） |
 | `kanmon.agent_via` | `self`（ハーネス自身）/ `parent`（ハーネスが起動したプロセス。親の列にハーネスがいる）（v0.5.22） |
 | `kanmon.agent_dest` | 宛先の分類：`storage` / `telemetry` / `model` / `auth` / `sync` / `update` / `other`。`42-agent.yaml` の lists で決める（宛先の名前があるときだけ。v0.5.22） |
@@ -163,6 +165,13 @@ Claude Code・Codex・Grok Build・Gemini CLI・派生版（opencode・ccr 等�
 | H1 / H1p | ハーネス / ハーネスが起動したプロセスが、クラウドのストレージ（storage.googleapis.com・S3・Azure Blob・R2 等）へ送った（送信量の報告。ダウンロードは当たらない） | +60 / +30 |
 | H2 | ハーネスがテレメトリの送り先（statsig・sentry・datadoghq 等）へつないだ（記録だけ。知らせない） | +5 |
 | H3 | ハーネスが、モデル以外の宛先（テレメトリ・同期・分類にない宛先）へ 10 分で 5MB 以上を送った | +30 |
+
+### CNAME での偽装（`43-cname.yaml`、v0.5.24）
+自分の名前の下の名前を、第三者の追跡・不正検知・解析のサービスへ CNAME で向ける手口を見る。名前だけを見ると、その会社自身の通信に見える（例：Claude の `s-cdn.anthropic.com` → Sift の `b-0.hexagon-cdn.com`）。CDN へ向くのは普通なので、`cname_offsite` だけでは点を付けない。DoH で引くアプリや DNS を引かない接続では CNAME は取れない。
+
+| ID | 内容 | 点 |
+|---|---|---|
+| K1 | 宛先の名前が、別の組織の追跡・不正検知・解析のサービスへ CNAME で向いている | +30 |
 
 ### DNS の改ざん検知（`25-dns.yaml`）
 イベントの `network.kind` は `dns_integrity`。hosts と DNS サーバー設定は読むだけで、書き換えません。

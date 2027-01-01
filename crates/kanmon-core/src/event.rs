@@ -406,6 +406,9 @@ pub struct Destination {
     pub registered_domain: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub domain_source: Option<String>,
+    /// DNS 応答で見た CNAME の並び（domain から順に。v0.5.24）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cname: Option<Vec<String>>,
     /// 宛先の AS（ECS の destination.as）。AS のデータがあるときだけ
     #[serde(rename = "as", default, skip_serializing_if = "Option::is_none")]
     pub as_: Option<AsField>,

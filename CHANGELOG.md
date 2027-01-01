@@ -6,6 +6,16 @@
 
 ## [Unreleased]
 
+## [0.5.24] - 2027-01-01
+### 追加
+- CNAME での偽装を見る（[docs/detections.md](docs/detections.md)）
+  - DNS 応答の CNAME の並びを覚え、接続と送信量の報告のイベントに `destination.cname` を付ける。`kanmon.cname_target`（実際の向き先）・`kanmon.cname_offsite`（登録ドメインが違う）・`kanmon.cname_tracker`（追跡・不正検知のサービスの一覧に当たった行）も入れる
+  - 新しい検知ルール K1（+30）：宛先の名前が、別の組織の追跡・不正検知・解析のサービスへ CNAME で向いている。一覧（`43-cname.yaml` の `cname_trackers`）は AdGuard の cname-trackers（MIT）の向き先と、Sift・LexisNexis ThreatMetrix。同梱ルールは 137 件
+  - きっかけ：Claude の Web・Desktop が自社の `s-cdn.anthropic.com`（CNAME で Sift の `b-0.hexagon-cdn.com`）から不正検知の仕組みを読み込んでいた件。名前だけを見ると Anthropic 自身の通信に見える
+- `kanmonctl agents --apps`：AI のデスクトップアプリ（Claude・ChatGPT・Codex・Cursor 等）の本体の通信も数える。宛先に CNAME の向き先を並べる
+### 直した
+- docs/agents.md と 42-agent.yaml の Grok Build の件の説明から、確かめられない記述（`--no-telemetry` でも止まらなかった）を外した。確かめられるのは「Improve the model」をオフにしても止まらなかったことまで
+
 ## [0.5.23] - 2026-12-31
 ### 追加
 - `kanmonctl logs`：ログを残す期間を見る・変える（[docs/configuration.md](docs/configuration.md)）

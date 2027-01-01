@@ -86,6 +86,7 @@ pub struct Outcome {
 pub fn apply(ev: &mut Value, dets: &DetectionSet, rules: &RuleSet, th: &Thresholds) -> Outcome {
     derive_domain_facts(ev);
     crate::agent::derive_agent_facts(ev, dets);
+    crate::cname::derive_cname_facts(ev, dets);
     let signals = dets.evaluate(ev);
     let score = signals.iter().map(|s| s.points).sum::<i32>().max(0);
     let mut level = th.level(score);

@@ -914,6 +914,7 @@ impl Monitor {
         // 宛先の名前（DNS 応答・SNI から）
         if let (Some(r), Some(d)) = (s.remote, e.destination.as_mut()) {
             if let Some(n) = self.names.lookup(Some(s.local), r, now_s) {
+                d.cname = self.names.cname_of(&n.name, now_s);
                 d.domain = Some(n.name);
                 d.domain_source = Some(n.source.into());
             }
@@ -1082,6 +1083,7 @@ impl Monitor {
                 ip: Some(d.remote.to_string()),
                 domain: named.as_ref().map(|n| n.name.clone()),
                 domain_source: named.as_ref().map(|n| n.source.to_string()),
+                cname: named.as_ref().and_then(|n| self.names.cname_of(&n.name, now_s)),
                 ..Default::default()
             }),
             ..Default::default()
@@ -1444,6 +1446,9 @@ impl Monitor {
         for ip in &ips {
             self.names.insert_dns(*ip, &q, ttl, now);
         }
+        // CNAME の並び（自分の名前で第三者へ向けるもの＝CNAME での偽装を見るため。v0.5.24）
+        let (chain, cttl) = msg.cname_chain();
+        self.names.insert_cname(&q, chain, cttl.unwrap_or(ttl), now);
         let watched = dnsguard::watched(&q, &self.cfg.dns.watch_domains);
         // N5：同じ問い合わせに中身の違う応答
         if let Some((prev, cur)) = self.conflicts.observe(server, client, client_port, msg.id, &q, &ips, now) {

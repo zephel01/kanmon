@@ -222,6 +222,29 @@ impl DnsMessage {
         v
     }
 
+    /// 問い合わせた名前から CNAME をたどった並び（問い合わせた名前は含めない。ループや 8 段を超えるものは打ち切る）と、
+    /// その CNAME の TTL の最小値（v0.5.24）
+    pub fn cname_chain(&self) -> (Vec<String>, Option<u32>) {
+        let Some(q) = &self.qname else { return (vec![], None) };
+        let mut chain: Vec<String> = Vec::new();
+        let mut ttl: Option<u32> = None;
+        let mut cur = q.to_ascii_lowercase();
+        for _ in 0..8 {
+            let next = self.answers.iter().find_map(|a| match &a.data {
+                RData::Cname(c) if a.name.eq_ignore_ascii_case(&cur) => Some((c.to_ascii_lowercase(), a.ttl)),
+                _ => None,
+            });
+            let Some((c, t)) = next else { break };
+            if c == q.to_ascii_lowercase() || chain.contains(&c) {
+                break;
+            }
+            ttl = Some(ttl.map_or(t, |x| x.min(t)));
+            chain.push(c.clone());
+            cur = c;
+        }
+        (chain, ttl)
+    }
+
     /// A/AAAA の TTL の最小値
     pub fn min_ttl(&self) -> Option<u32> {
         self.answers.iter().filter(|a| matches!(a.data, RData::A(_) | RData::Aaaa(_))).map(|a| a.ttl).min()
@@ -551,6 +574,30 @@ mod tests {
         assert_eq!(d.answers[1].name, "edge.example.net");
         assert_eq!(d.addresses(), vec![ip("203.0.113.10"), ip("2001:db8::1")]);
         assert_eq!(d.min_ttl(), Some(300));
+        assert_eq!(d.cname_chain(), (vec!["edge.example.net".to_string()], Some(300)));
+    }
+
+    #[test]
+    fn cname_chain_follows_and_stops() {
+        let ans = |n: &str, c: &str| Answer { name: n.into(), ttl: 100, data: RData::Cname(c.into()) };
+        let mut d = DnsMessage {
+            id: 1,
+            response: true,
+            rcode: 0,
+            qname: Some("s-cdn.example.com".into()),
+            qtype: 1,
+            answers: vec![],
+        };
+        assert_eq!(d.cname_chain(), (vec![], None));
+        d.answers =
+            vec![ans("s-cdn.example.com", "a.cdn.example.net"), ans("a.cdn.example.net", "b-0.tracker.example.org")];
+        assert_eq!(d.cname_chain().0, vec!["a.cdn.example.net".to_string(), "b-0.tracker.example.org".to_string()]);
+        // ループは打ち切る
+        d.answers = vec![ans("s-cdn.example.com", "x.example.net"), ans("x.example.net", "s-cdn.example.com")];
+        assert_eq!(d.cname_chain().0, vec!["x.example.net".to_string()]);
+        // 問い合わせた名前と関係ない CNAME はたどらない
+        d.answers = vec![ans("other.example.com", "x.example.net")];
+        assert_eq!(d.cname_chain().0, Vec::<String>::new());
     }
 
     #[test]

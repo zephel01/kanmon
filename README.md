@@ -173,7 +173,7 @@ detections:
         - { field: process.parent_chain, op: in, value: [npm, pip, pip3, uv, cargo] }
         - { field: process.name, op: in, value: [sh, bash, curl, wget] }
 ```
-同梱ルールは 136 件です。一般的な手口（S1〜S18）、開発者を狙う手口（D1〜D12：遠隔操作ソフト、トンネル、開発サーバーの公開、パッケージ導入時の通信、持ち出し先のサービス、AI CLI の非公式な宛先、ブロックチェーンの RPC など）、DNS の改ざん（N1〜N6：hosts の書き換え、DNS サーバーの変更、DoH での照合など）、送信量（V1〜V9）、居座り（P1〜P7・PW）、仕込みと送信の結び付け（C1・C2）、いつもの形との違い（A1〜A5）、宛先の回線の種類（R1・R2）、パッケージの更新の検査（I1〜I26・IC1〜IC6）、kanmon guard（G1〜G6・G1r・G1t・G1u・G3n）、AI エージェントのハーネス（H1〜H3）、モデルの検査（M1〜M5）、ロックファイルの照合（L1〜L4）を含みます。書き方と、ルールから参照できるフィールドは [docs/detections.md](docs/detections.md) にあります。
+同梱ルールは 137 件です。一般的な手口（S1〜S18）、開発者を狙う手口（D1〜D12：遠隔操作ソフト、トンネル、開発サーバーの公開、パッケージ導入時の通信、持ち出し先のサービス、AI CLI の非公式な宛先、ブロックチェーンの RPC など）、DNS の改ざん（N1〜N6：hosts の書き換え、DNS サーバーの変更、DoH での照合など）、送信量（V1〜V9）、居座り（P1〜P7・PW）、仕込みと送信の結び付け（C1・C2）、いつもの形との違い（A1〜A5）、宛先の回線の種類（R1・R2）、パッケージの更新の検査（I1〜I26・IC1〜IC6）、kanmon guard（G1〜G6・G1r・G1t・G1u・G3n）、AI エージェントのハーネス（H1〜H3）、CNAME での偽装（K1）、モデルの検査（M1〜M5）、ロックファイルの照合（L1〜L4）を含みます。書き方と、ルールから参照できるフィールドは [docs/detections.md](docs/detections.md) にあります。
 
 ## Python の起動の仕掛け（.pth）を確かめる
 2026 年 11 月の agent-framework（PyPI）のように、`.pth` に 1 行足すだけで Python の起動のたびにコードが動きます。手元の `.pth` は次で一覧にできます（読むだけ）。
@@ -211,7 +211,7 @@ Claude Code・Codex・Grok Build・Gemini CLI と派生版（opencode・claude-c
 sudo kanmonctl agents                                       # 直近 7 日、ハーネスごと・分類ごと
 sudo kanmonctl agents --since 2026-12-31T16:00:00+09:00     # テレメトリをオフにした後と比べる
 ```
-見えるのは宛先の名前と量だけで、通信の中身や URL の道筋は見えません。詳しくは [docs/agents.md](docs/agents.md)。
+見えるのは宛先の名前と量だけで、通信の中身や URL の道筋は見えません。`--apps` を付けると、AI のデスクトップアプリの本体も数え、CNAME の向き先も並べます。自社の名前で第三者の追跡・不正検知のサービスへ向く宛先（CNAME での偽装）は K1 で知らせます（v0.5.24）。詳しくは [docs/agents.md](docs/agents.md)。
 
 ## ローカル LLM のモデルを調べる
 ```bash
@@ -293,6 +293,7 @@ sudo kanmonctl export --hours 24 > shared.jsonl  # 伏せたログ。--domains m
 - [x] RubyGems・bundler の guard（v0.5.19。`guard setup --bundler`）
 - [x] CI（GitHub Actions）の guard（v0.5.20。`action/guard`・`action/guard-report`）
 - [x] AI エージェントのハーネスの通信を宛先の分類ごとに見る（v0.5.22。`kanmonctl agents`・H1〜H3）
+- [x] CNAME での偽装を見る（v0.5.24。`destination.cname`・K1・`kanmonctl agents --apps`）
 - [ ] AI エージェントのハーネスの設定の確認（テレメトリ・秘密のファイルの読み取り禁止・ホームでの起動）
 - [ ] AI エージェントのスキル・MCP サーバー：一覧の作成、更新ごとの検査（agent-files-audit を呼ぶ）、MCP サーバーの通信と子プロセスの検知
 - [ ] エディタの拡張機能（VS Code・Cursor・Open VSX）：入っている拡張と公開の削除・悪性の一覧の照合

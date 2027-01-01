@@ -8,6 +8,7 @@
 pub mod agent;
 pub mod asn;
 pub mod beacon;
+pub mod cname;
 pub mod detect;
 pub mod dga;
 pub mod dnsguard;

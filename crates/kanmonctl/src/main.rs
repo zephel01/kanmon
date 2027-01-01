@@ -243,6 +243,9 @@ enum Cmd {
         /// このハーネスだけ（claude / codex / grok / gemini 等）
         #[arg(long)]
         agent: Option<String>,
+        /// AI のデスクトップアプリ（Claude.app・ChatGPT.app・Codex.app 等）の本体も数える（v0.5.24）
+        #[arg(long)]
+        apps: bool,
         /// 検知ルールのフォルダ（宛先の分類の lists を読む）
         #[arg(long, default_value = default_detections())]
         detections: PathBuf,
@@ -675,14 +678,14 @@ fn main() -> Result<()> {
             }
             eprintln!("--- 直近 {hours} 時間の {} 以上: {total} 件（表示 {}）", min.as_str(), total.min(limit));
         }
-        Cmd::Agents { file, hours, since, until, agent, detections } => {
+        Cmd::Agents { file, hours, since, until, agent, apps, detections } => {
             let dets = load_dets(&detections, &[])?;
             let since = match since {
                 Some(x) => parse_when(&x)?,
                 None => chrono::Utc::now() - chrono::Duration::hours(hours),
             };
             let until = until.as_deref().map(parse_when).transpose()?;
-            agentscmd::run(&file, &dets, since, until, agent.as_deref())?;
+            agentscmd::run(&file, &dets, since, until, agent.as_deref(), apps)?;
         }
         Cmd::Beacon { db, hours, min } => {
             let st = Store::open_readonly(&db)?;
