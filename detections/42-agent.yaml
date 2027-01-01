@@ -7,7 +7,7 @@
 # モデルとテレメトリが同じ名前の宛先を使うものは分けられない【既知の限界】
 #
 # きっかけ：Grok Build 0.2.93 が、作業に関係ないリポジトリ全体（履歴を含む）を Google Cloud Storage へ送っていた
-# （2026-07、cereblab の調査）。「改善に協力」や --no-telemetry をオフにしても止まらなかった。
+# （2026-07、cereblab の調査）。「Improve the model」をオフにしても止まらなかった。
 # 設定を信じず、通信のほうで確かめる。
 #
 # lists の行：`=` で始まる行はその名前だけ、`*` を含む行は名前全体との glob、それ以外は同じ名前かその下の名前
@@ -24,7 +24,9 @@ lists:
                     bugsnag.com, launchdarkly.com, play.googleapis.com, ab.chatgpt.com,
                     # Grok Build が起動時に mixpanel と同時につなぐ（実測。中身は見えないのでテレメトリと推測）。
                     # 下の名前（cli-chat-proxy.grok.com 等）は含めない
-                    "=grok.com"]
+                    "=grok.com",
+                    # Claude.app で実測（2027-01-01）：画面の操作の記録（Medallia DXA）、Meta の広告の計測
+                    decibelinsight.net, conversionsapigateway.com]
   # モデルの API（推論）
   agent_model: [api.anthropic.com, api.openai.com, chatgpt.com, cli-chat-proxy.grok.com, api.x.ai,
                 generativelanguage.googleapis.com, cloudcode-pa.googleapis.com, aiplatform.googleapis.com,
@@ -35,8 +37,9 @@ lists:
   # （Anthropic：https://docs.anthropic.com/en/api/ip-addresses）
   agent_model_cidrs: [160.79.104.0/23, "2607:6bc0::/48"]
   # ログイン
-  agent_auth: [console.anthropic.com, platform.claude.com, claude.ai, claude.com, auth.openai.com, auth.x.ai,
-               accounts.google.com, oauth2.googleapis.com, github.com]
+  # claude.ai・github.com はその名前だけ（downloads.claude.ai は更新、api.github.com は分類にない宛先。Mac の実測 2027-01-01）
+  agent_auth: [console.anthropic.com, platform.claude.com, "=claude.ai", "=claude.com", auth.openai.com, auth.x.ai,
+               accounts.google.com, oauth2.googleapis.com, "=github.com"]
   # セッションの同期・共有（会話・作業の記録を上げる）
   agent_sync: [code.grok.com]
   # 更新・配布

@@ -1,0 +1,32 @@
+# CNAME での偽装（v0.5.24）
+#
+# 自分の名前の下の名前（例 s-cdn.anthropic.com）を、第三者の追跡・不正検知・解析のサービスへ CNAME で向ける手口。
+# 名前だけを見ると、その会社自身の通信に見える。ブロックリストや「公式の宛先」の許可もすり抜ける。
+# kanmon は DNS 応答の CNAME の並びを destination.cname に記録し、次を入れる：
+#   kanmon.cname_target（実際の向き先）・kanmon.cname_offsite（登録ドメインが違う）・kanmon.cname_tracker（下の一覧に当たった行）
+# DoH で引くアプリや、DNS を引かずにつなぐ接続では CNAME は取れない【既知の限界】。
+#
+# 一覧は AdGuard の cname-trackers（MIT、https://github.com/AdguardTeam/cname-trackers）の向き先から、
+# CDN・クラウド共通の名前（amazonaws.com 等）を除いて選んだもの（2027-01-01）と、
+# Sift（不正検知。b-0.hexagon-cdn.com は Sift のホスト名：Netify）・LexisNexis ThreatMetrix（online-metrix.net）を足したもの。
+# 行の書き方は 42-agent.yaml と同じ（その名前と下の名前に当たる）。
+lists:
+  cname_trackers: [hexagon-cdn.com, siftscience.com, sift.com, online-metrix.net,
+                   2cnt.net, a8.net, actonsoftware.com, actonservice.com, mr-in.com, actionlink.jp, clog.jp,
+                   adobedc.net, omtrdc.net, affilbox.cz, at-o.net, greylabeldelivery.com, dnsdelegation.io,
+                   1p-data.co, dataunlocker.com, attntags.com, edgetag.io, xray-superpixel.com, nc0.co,
+                   etracker.com, smoxycdn.net, eulerian.net, ca-eulerian.net, goatcounter.com, iocnt.net,
+                   affex.org, keyade.com, madmetrics.com, kib.hu, bp01.net, oghub.io, parsely.com, piwik.pro,
+                   plausible.io, proxyhog.com, europehog.com, rdtk.io, rttrk.com, stape.io, stape.net,
+                   twinedata.com, utiq-aws.net, wt-eu02.net, webtrekk.net, wecantrack.com, wizaly.com, ad-cloud.jp]
+
+detections:
+  - id: K1
+    name: cname_cloaked_tracker
+    points: 30
+    description: 宛先の名前が、別の組織の追跡・不正検知・解析のサービスへ CNAME で向いている（CNAME での偽装。名前だけでは本人の通信に見える）
+    kinds: [connect, bytes_report]
+    when:
+      all:
+        - { field: kanmon.cname_offsite, op: eq, value: true }
+        - { field: kanmon.cname_tracker, op: exists }

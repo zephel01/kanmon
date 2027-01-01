@@ -167,7 +167,7 @@ detections:
         - { field: process.parent_chain, op: in, value: [npm, pip, pip3, uv, cargo] }
         - { field: process.name, op: in, value: [sh, bash, curl, wget] }
 ```
-136 rules ship by default: general techniques (S1–S18), developer-targeted ones (D1–D12: remote-access tools, tunnels, exposed dev servers, network activity during package installs, exfiltration-friendly services, AI CLIs talking to unofficial endpoints, blockchain RPC endpoints, and more), DNS tampering (N1–N6: hosts file edits, resolver changes, DoH cross-check, and more), upload volume (V1–V9), persistence (P1–P7, PW), persistence-then-send correlation (C1, C2), deviation from the usual pattern (A1–A5), destination network type (R1, R2), package update inspection (I1–I26, IC1–IC6), kanmon guard (G1–G6, G1r, G1t, G1u, G3n), AI agent harnesses (H1–H3), model checks (M1–M5) and lockfile checks (L1–L4). The rule syntax and the full list of fields rules can use are documented in [docs/detections.md](docs/detections.md) (Japanese).
+137 rules ship by default: general techniques (S1–S18), developer-targeted ones (D1–D12: remote-access tools, tunnels, exposed dev servers, network activity during package installs, exfiltration-friendly services, AI CLIs talking to unofficial endpoints, blockchain RPC endpoints, and more), DNS tampering (N1–N6: hosts file edits, resolver changes, DoH cross-check, and more), upload volume (V1–V9), persistence (P1–P7, PW), persistence-then-send correlation (C1, C2), deviation from the usual pattern (A1–A5), destination network type (R1, R2), package update inspection (I1–I26, IC1–IC6), kanmon guard (G1–G6, G1r, G1t, G1u, G3n), AI agent harnesses (H1–H3), CNAME cloaking (K1), model checks (M1–M5) and lockfile checks (L1–L4). The rule syntax and the full list of fields rules can use are documented in [docs/detections.md](docs/detections.md) (Japanese).
 
 ## Check Python startup hooks (.pth)
 As the November 2026 agent-framework compromise on PyPI showed, a single line in a `.pth` file runs code every time Python starts. List the ones on your machine (read-only):
@@ -205,7 +205,7 @@ See where Claude Code, Codex, Grok Build, Gemini CLI and derivatives (opencode, 
 sudo kanmonctl agents                                       # last 7 days, per harness and destination type
 sudo kanmonctl agents --since 2026-12-31T16:00:00+09:00     # compare after turning telemetry off
 ```
-Only destination names and volumes are visible; contents and URL paths are not. Details (Japanese): [docs/agents.md](docs/agents.md).
+Only destination names and volumes are visible; contents and URL paths are not. With `--apps`, AI desktop apps themselves are counted and CNAME targets are shown; a first-party name that CNAMEs to a third-party tracking or fraud-detection service (CNAME cloaking) alerts as K1 (v0.5.24). Details (Japanese): [docs/agents.md](docs/agents.md).
 
 ## Check local LLM models
 ```bash
@@ -272,6 +272,7 @@ Equal values get equal tokens (`IP-1`, `host-1`, `USER-1`, …). Loopback and do
 - [x] kanmon guard for RubyGems and bundler (v0.5.19, `guard setup --bundler`)
 - [x] kanmon guard in CI (GitHub Actions) (v0.5.20, `action/guard` and `action/guard-report`)
 - [x] Watch AI agent harness traffic by destination type (v0.5.22, `kanmonctl agents`, H1–H3)
+- [x] Detect CNAME cloaking (v0.5.24, `destination.cname`, K1, `kanmonctl agents --apps`)
 - [ ] Check AI agent harness settings (telemetry, denying secret files, launching from home)
 - [ ] AI agent skills and MCP servers: inventory, re-scan on every update (via agent-files-audit), detection of MCP server connections and child processes
 - [ ] Editor extensions (VS Code, Cursor, Open VSX): check installed extensions against the public removal and malicious lists

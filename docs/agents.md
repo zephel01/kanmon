@@ -2,7 +2,7 @@
 
 Claude Code・Codex・Grok Build・Gemini CLI と、その派生版（opencode・claude-code-router 等）が、**どこへつなぎ、どれだけ送ったか**をプロセスごとに見ます。ハーネスの設定（テレメトリのオフ等）が効いているかを、通信のほうで確かめるためのものです。
 
-きっかけは、Grok Build 0.2.93 の件です（2026-07、cereblab の調査）。作業に関係ないリポジトリ全体が、履歴ごと Google Cloud Storage へ送られていました。「Improve the model」や `--no-telemetry` をオフにしても止まりませんでした。設定の表示を信じず、通信を見る必要があります。
+きっかけは、Grok Build 0.2.93 の件です（2026-07、cereblab の調査）。作業に関係ないリポジトリ全体が、履歴ごと Google Cloud Storage へ送られていました。「Improve the model」をオフにしても止まりませんでした（7 月 13 日にサーバー側の切り替えで止まった）。設定の表示を信じず、通信を見る必要があります。
 
 ## 見えるもの・見えないもの
 - 見える：宛先の名前（DNS・SNI）、接続の回数、送った量（10 分ごとに 1MB 以上送ったとき）、どのハーネスか（ハーネスが起動した子プロセスを含む）
@@ -72,6 +72,9 @@ sudo kanmonctl agents --since 2026-12-31T16:00:00+09:00
 ```
 
 `⚠` はストレージ、`△` はテレメトリ・同期・分類にない宛先です。
+
+## デスクトップアプリと CNAME（v0.5.24）
+`sudo kanmonctl agents --apps` で、AI のデスクトップアプリ（Claude.app・ChatGPT.app・Codex.app・Cursor 等）の本体の通信も数えます。宛先が CNAME で別の名前へ向いていれば、`s-cdn.anthropic.com → CNAME b-0.hexagon-cdn.com` のように並べて出します。名前は自社のものでも、実際の向き先は第三者、という宛先を見つけるためです（検知は K1。[detections.md](detections.md)）。
 
 ## 利用者が設定でできること（参考）
 kanmon は設定を書き換えません。オフにしたら、上の `kanmonctl agents` で前後を比べてください。

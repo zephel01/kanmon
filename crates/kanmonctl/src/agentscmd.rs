@@ -33,19 +33,39 @@ pub struct Row {
     pub last: Option<DateTime<FixedOffset>>,
     /// 子プロセス（ハーネスが起動したもの）からの分
     pub via_parent: u64,
+    /// CNAME の向き先（最後に見たもの。v0.5.24）
+    pub cname: Option<String>,
+}
+
+/// `--apps` で数える AI のデスクトップアプリ（`<名前>.app/Contents/` の名前。大文字小文字まで一致）
+const AI_APPS: &[&str] = &["Claude", "ChatGPT", "Codex", "Cursor", "Perplexity", "Gemini", "Copilot"];
+
+/// デスクトップアプリの名前（`/Applications/Claude.app/Contents/...` → `Claude（アプリ）`）。AI_APPS にあるものだけ
+pub fn app_of(v: &Value) -> Option<String> {
+    let exe = get_path(v, "process.executable").and_then(|x| x.as_str())?;
+    let i = exe.find(".app/Contents/")?;
+    let name = exe[..i].rsplit('/').next()?;
+    AI_APPS.contains(&name).then(|| format!("{name}（アプリ）"))
 }
 
 /// ハーネス → 分類 → 宛先 → 集計
 pub type Table = BTreeMap<String, BTreeMap<&'static str, BTreeMap<String, Row>>>;
 
 /// 1 件のイベントを集計に足す。対象外なら false
-pub fn add(t: &mut Table, v: &Value, dets: &DetectionSet, only: Option<&str>) -> bool {
+pub fn add(t: &mut Table, v: &Value, dets: &DetectionSet, only: Option<&str>, apps: bool) -> bool {
     let kind = get_path(v, "network.kind").and_then(|x| x.as_str()).unwrap_or("");
     if kind != "connect" && kind != "bytes_report" {
         return false;
     }
-    let Some((agent, via)) = identify(v) else { return false };
-    if only.is_some_and(|o| !o.eq_ignore_ascii_case(agent)) {
+    let (agent, via): (String, &str) = match identify(v) {
+        Some((a, via)) => (a.to_string(), via),
+        None if apps => match app_of(v) {
+            Some(a) => (a, "self"),
+            None => return false,
+        },
+        None => return false,
+    };
+    if only.is_some_and(|o| !agent.to_ascii_lowercase().starts_with(&o.to_ascii_lowercase())) {
         return false;
     }
     let host = get_path(v, "destination.domain")
@@ -58,7 +78,12 @@ pub fn add(t: &mut Table, v: &Value, dets: &DetectionSet, only: Option<&str>) ->
         None => dest_category(&host, dets),
     };
     let ts = get_path(v, "@timestamp").and_then(|x| x.as_str()).and_then(|x| DateTime::parse_from_rfc3339(x).ok());
-    let r = t.entry(agent.to_string()).or_default().entry(cat).or_default().entry(host).or_default();
+    let r = t.entry(agent).or_default().entry(cat).or_default().entry(host).or_default();
+    if let Some(c) =
+        get_path(v, "destination.cname").and_then(|x| x.as_array()).and_then(|a| a.last()).and_then(|x| x.as_str())
+    {
+        r.cname = Some(c.to_string());
+    }
     if kind == "connect" {
         r.conns += 1;
         if via == "parent" {
@@ -117,7 +142,12 @@ pub fn render(t: &Table) -> String {
                 } else {
                     String::new()
                 };
-                out.push_str(&format!("        {host}  接続 {}{child}・送信 {}・最後 {last}\n", r.conns, human(r.out)));
+                let cn = r.cname.as_ref().map(|c| format!(" → CNAME {c}")).unwrap_or_default();
+                out.push_str(&format!(
+                    "        {host}{cn}  接続 {}{child}・送信 {}・最後 {last}\n",
+                    r.conns,
+                    human(r.out)
+                ));
             }
         }
         out.push('\n');
@@ -133,6 +163,7 @@ pub fn run(
     since: DateTime<Utc>,
     until: Option<DateTime<Utc>>,
     only: Option<&str>,
+    apps: bool,
 ) -> Result<()> {
     let since_day = since.with_timezone(&Local).date_naive();
     let paths = kanmon_core::rotate::files_since(file, since_day);
@@ -169,7 +200,7 @@ pub fn run(
             if ts < since || until.is_some_and(|u| ts >= u) {
                 continue;
             }
-            add(&mut t, &v, dets, only);
+            add(&mut t, &v, dets, only, apps);
         }
     }
     let until_s = until.map(|u| u.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or("今".into());
@@ -198,18 +229,18 @@ mod tests {
             json!({"@timestamp": "2026-12-31T10:00:00+09:00", "network": {"kind": "connect"},
                 "process": {"name": "claude"}, "destination": {"domain": dom}})
         };
-        assert!(add(&mut t, &c("api.anthropic.com"), &d, None));
-        assert!(add(&mut t, &c("api.anthropic.com"), &d, None));
-        assert!(add(&mut t, &c("statsig.anthropic.com"), &d, None));
+        assert!(add(&mut t, &c("api.anthropic.com"), &d, None, false));
+        assert!(add(&mut t, &c("api.anthropic.com"), &d, None, false));
+        assert!(add(&mut t, &c("statsig.anthropic.com"), &d, None, false));
         let b = json!({"@timestamp": "2026-12-31T10:05:00+09:00", "network": {"kind": "bytes_report"},
             "process": {"name": "grok"}, "destination": {"domain": "x.storage.googleapis.com"},
             "kanmon": {"bytes": {"out": 31457280}}});
-        assert!(add(&mut t, &b, &d, None));
+        assert!(add(&mut t, &b, &d, None, false));
         // ハーネス以外・connect と bytes_report 以外は数えない
-        assert!(!add(&mut t, &json!({"network": {"kind": "connect"}, "process": {"name": "curl"}}), &d, None));
-        assert!(!add(&mut t, &json!({"network": {"kind": "dns"}, "process": {"name": "claude"}}), &d, None));
+        assert!(!add(&mut t, &json!({"network": {"kind": "connect"}, "process": {"name": "curl"}}), &d, None, false));
+        assert!(!add(&mut t, &json!({"network": {"kind": "dns"}, "process": {"name": "claude"}}), &d, None, false));
         // 絞り込み
-        assert!(!add(&mut t, &c("api.anthropic.com"), &d, Some("grok")));
+        assert!(!add(&mut t, &c("api.anthropic.com"), &d, Some("grok"), false));
         assert_eq!(t["claude"]["model"]["api.anthropic.com"].conns, 2);
         assert_eq!(t["claude"]["telemetry"]["statsig.anthropic.com"].conns, 1);
         assert_eq!(t["grok"]["storage"]["x.storage.googleapis.com"].out, 31457280);
@@ -217,6 +248,23 @@ mod tests {
         assert!(s.contains("━━ claude（接続 3 回・送信 0 B）"), "{s}");
         assert!(s.contains("⚠ ストレージ"), "{s}");
         assert!(s.contains("30.0 MB"), "{s}");
+    }
+
+    #[test]
+    fn apps_and_cname() {
+        let d = dets();
+        let mut t = Table::new();
+        let e = json!({"@timestamp": "2026-12-31T10:00:00+09:00", "network": {"kind": "connect"},
+            "process": {"name": "Claude Helper", "executable": "/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper"},
+            "destination": {"domain": "s-cdn.anthropic.com", "cname": ["b-0.hexagon-cdn.com"]}});
+        // --apps が無ければ数えない
+        assert!(!add(&mut t, &e, &d, None, false));
+        assert!(add(&mut t, &e, &d, None, true));
+        assert_eq!(t["Claude（アプリ）"]["other"]["s-cdn.anthropic.com"].cname.as_deref(), Some("b-0.hexagon-cdn.com"));
+        assert!(render(&t).contains("s-cdn.anthropic.com → CNAME b-0.hexagon-cdn.com"));
+        // AI 以外のアプリは数えない
+        let c = json!({"network": {"kind": "connect"}, "process": {"name": "Google Chrome", "executable": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}, "destination": {"domain": "x.example"}});
+        assert!(!add(&mut t, &c, &d, None, true));
     }
 
     #[test]

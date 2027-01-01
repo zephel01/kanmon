@@ -36,7 +36,11 @@ struct Entry {
 pub struct NameCache {
     by_ip: HashMap<IpAddr, Entry>,
     flows: HashMap<(SocketAddr, SocketAddr), (String, i64)>,
+    /// 問い合わせた名前 → CNAME の並びと期限（v0.5.24）
+    cnames: HashMap<String, (Vec<String>, i64)>,
 }
+
+const MAX_CNAMES: usize = 20_000;
 
 impl NameCache {
     pub fn len(&self) -> usize {
@@ -51,6 +55,27 @@ impl NameCache {
     pub fn insert_dns(&mut self, ip: IpAddr, name: &str, ttl: u32, now: i64) {
         let ttl = (ttl as i64).clamp(MIN_TTL, MAX_TTL);
         self.put(ip, name, "dns", now + ttl + GRACE_S, now);
+    }
+
+    /// DNS 応答で見た CNAME の並び（問い合わせた名前ごと）
+    pub fn insert_cname(&mut self, name: &str, chain: Vec<String>, ttl: u32, now: i64) {
+        if chain.is_empty() {
+            return;
+        }
+        if self.cnames.len() >= MAX_CNAMES && !self.cnames.contains_key(name) {
+            self.cnames.retain(|_, (_, exp)| *exp > now);
+            if self.cnames.len() >= MAX_CNAMES {
+                self.cnames.clear();
+            }
+        }
+        let ttl = (ttl as i64).clamp(MIN_TTL, MAX_TTL);
+        self.cnames.insert(name.to_ascii_lowercase(), (chain, now + ttl + GRACE_S));
+    }
+
+    /// 名前の CNAME の並び（期限内のものだけ）
+    pub fn cname_of(&self, name: &str, now: i64) -> Option<Vec<String>> {
+        let (c, exp) = self.cnames.get(&name.to_ascii_lowercase())?;
+        (*exp > now).then(|| c.clone())
     }
 
     /// TLS ClientHello の SNI（接続の組と、宛先 IP の両方に残す）
@@ -87,6 +112,7 @@ impl NameCache {
     pub fn prune(&mut self, now: i64) {
         self.by_ip.retain(|_, e| e.expires > now);
         self.flows.retain(|_, (_, t)| now - *t < FLOW_TTL_S);
+        self.cnames.retain(|_, (_, exp)| *exp > now);
     }
 
     /// 接続の名前を引く。`local` が分かれば SNI の組を先に見る
@@ -123,6 +149,18 @@ mod tests {
         );
         // 別の接続は DNS の名前（SNI は DNS を上書きしない）
         assert_eq!(c.lookup(Some(sa("192.0.2.10:50001")), r, 1002).unwrap().name, "cdn.example.com");
+    }
+
+    #[test]
+    fn cname_cache() {
+        let mut c = NameCache::default();
+        c.insert_cname("S-CDN.example.com", vec!["b-0.tracker.example.net".into()], 600, 1000);
+        assert_eq!(c.cname_of("s-cdn.example.com", 1001), Some(vec!["b-0.tracker.example.net".to_string()]));
+        assert_eq!(c.cname_of("other.example.com", 1001), None);
+        // TTL（600）＋猶予（3600）を過ぎたら消える
+        assert_eq!(c.cname_of("s-cdn.example.com", 1000 + 600 + 3600 + 1), None);
+        c.insert_cname("x.example.com", vec![], 600, 1000);
+        assert_eq!(c.cname_of("x.example.com", 1001), None);
     }
 
     #[test]

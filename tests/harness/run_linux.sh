@@ -193,6 +193,28 @@ PY
 sleep 0.5
 # 名前の付いた宛先へ接続（収集間隔より長く 1.5 秒保持）
 "$W/netclient" 203.0.113.60 443 1 0 1500
+# CNAME での偽装（K1、v0.5.24）：cloak-test.example.com を、Sift のホスト名（b-0.hexagon-cdn.com）へ CNAME で向ける応答
+python3 - <<'PY'
+import socket, struct, threading
+srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); srv.bind(("127.0.0.1", 53))
+enc = lambda n: b"".join(bytes([len(l)]) + l.encode() for l in n.split(".")) + b"\0"
+def serve():
+    data, addr = srv.recvfrom(512)
+    i = 12
+    while data[i]:
+        i += 1 + data[i]
+    q = data[12:i+5]
+    tgt = enc("b-0.hexagon-cdn.com")
+    cn = b"\xc0\x0c" + struct.pack(">HHIH", 5, 1, 60, len(tgt)) + tgt
+    a = tgt + struct.pack(">HHIH", 1, 1, 60, 4) + socket.inet_aton("203.0.113.61")
+    srv.sendto(data[:2] + struct.pack(">HHHHH", 0x8180, 1, 2, 0, 0) + q + cn + a, addr)
+t = threading.Thread(target=serve); t.start()
+c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); c.settimeout(2)
+c.sendto(struct.pack(">HHHHHH", 0x4343, 0x0100, 1, 0, 0, 0) + enc("cloak-test.example.com") + struct.pack(">HH", 1, 1), ("127.0.0.1", 53))
+c.recvfrom(512); t.join()
+PY
+sleep 0.5
+"$W/netclient" 203.0.113.61 443 1 0 1500
 
 echo "[K] TLS の SNI で宛先に名前が付く"
 python3 - <<'PY'
@@ -683,6 +705,10 @@ j = find(lambda e: e["network"]["kind"] == "connect" and e.get("destination",{})
 check("J: 203.0.113.60 に named-test.example.com（dns）", j and j[0]["destination"].get("domain") == "named-test.example.com"
       and j[0]["destination"].get("domain_source") == "dns" and j[0]["destination"].get("registered_domain") == "example.com")
 n4 = find(lambda e: e["network"]["kind"] == "dns_integrity" and e["kanmon"]["dns"]["finding"] == "private_answer")
+jk = find(lambda e: e["network"]["kind"] == "connect" and (e.get("destination") or {}).get("domain") == "cloak-test.example.com")
+check("J: CNAME で追跡のサービスへ向く名前（cloak-test.example.com → b-0.hexagon-cdn.com）に K1",
+      bool(jk) and jk[0]["destination"].get("cname") == ["b-0.hexagon-cdn.com"] and "K1" in sig(jk[0])
+      and jk[0]["kanmon"].get("cname_tracker") == "hexagon-cdn.com")
 check("J: rebind-test.example.com → 127.0.0.2 に N4", n4 and "N4" in sig(n4[0]) and n4[0]["dns"]["question"]["name"] == "rebind-test.example.com")
 k = find(lambda e: e["network"]["kind"] == "connect" and e.get("destination",{}).get("ip") == "127.0.0.3")
 check("K: 127.0.0.3:443 に sni-test.example.org（sni）", k and any(x["destination"].get("domain") == "sni-test.example.org"
